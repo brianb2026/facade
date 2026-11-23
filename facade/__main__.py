@@ -24,8 +24,22 @@ def main(argv=None) -> int:
     c.add_argument("--logs", nargs="*", help="only logs whose name contains one of these words, e.g. Willow Nimbus")
     k = sub.add_parser("candidates", help="print stored candidates as JSON lines, newest first")
     k.add_argument("--db", default="facade.db")
-    k.add_argument("--min", type=int, default=0, help="minimum score")
+    k.add_argument("--min", type=int, default=0, help="minimum score (the triage total once triaged)")
     k.add_argument("--limit", type=int, default=50)
+    k.add_argument("--stage", help="only this triage stage, e.g. analyst")
+    t = sub.add_parser("triage", help="enrich, fetch and compare candidates (runs until stopped)")
+    t.add_argument("--db", default="facade.db")
+    t.add_argument("--once", action="store_true", help="one pass over the queue, then exit")
+    t.add_argument("--limit", type=int, default=200, help="candidates per pass")
+    t.add_argument("--direct", action="store_true",
+                   help="fetch suspect pages from this machine's own address when no HTTPS_PROXY is set")
+    lb = sub.add_parser("label", help="record your verdict on a candidate")
+    lb.add_argument("domain")
+    lb.add_argument("verdict", choices=["new", "investigating", "confirmed", "false-positive"])
+    lb.add_argument("--note", default="")
+    lb.add_argument("--db", default="facade.db")
+    pr = sub.add_parser("precision", help="stage counts and precision of the analyst queue on your labels")
+    pr.add_argument("--db", default="facade.db")
     a = p.parse_args(argv)
 
     if a.cmd == "screen":
@@ -43,8 +57,25 @@ def main(argv=None) -> int:
             asyncio.run(Collector(store.connect(a.db)).run(a.logs))
         except KeyboardInterrupt:
             pass
+    elif a.cmd == "triage":
+        from .pages import proxy_configured
+        from .triage import Triage
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+        if not (a.direct or proxy_configured()):
+            logging.warning("No HTTPS_PROXY set: suspect pages will not be fetched (stage waiting-for-proxy). "
+                            "Set a proxy, or pass --direct to fetch from this machine's own address.")
+        try:
+            asyncio.run(Triage(store.connect(a.db), direct=a.direct).run(once=a.once, limit=a.limit))
+        except KeyboardInterrupt:
+            pass
+    elif a.cmd == "label":
+        if not store.set_verdict(store.connect(a.db), a.domain.lower(), a.verdict, a.note):
+            print(f"{a.domain} is not a stored candidate (use its registrable domain, e.g. fox-news.top)")
+            return 1
+    elif a.cmd == "precision":
+        print(json.dumps(store.precision(store.connect(a.db)), indent=1))
     else:
-        for row in store.candidates(store.connect(a.db), a.min, a.limit):
+        for row in store.candidates(store.connect(a.db), a.min, a.limit, a.stage):
             print(json.dumps(row, ensure_ascii=False))
     return 0
 

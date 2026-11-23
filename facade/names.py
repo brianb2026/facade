@@ -112,6 +112,9 @@ class Screen:
         self.contain_labels = {lab for lab in self.by_label
                                if len(lab) >= 5 and any(t.kind == "news" for t in self.by_label[lab])}
 
+    def owns(self, name: str) -> bool:
+        return _registrable(normalize(name)) in self.owned
+
     def check(self, name: str) -> dict:
         domain = normalize(name)
         ext = _extract(domain)

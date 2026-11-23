@@ -2,7 +2,7 @@
 
 Finds fake copies of news outlets and government sites as they are set up, from Certificate Transparency logs and new domain registrations.
 
-**Status: phase 1 (live collector).** The collector follows every current CT log (classic RFC 6962 and tiled [static-ct-api](https://c2sp.org/static-ct-api) logs), screens each certificate's names and stores candidates in SQLite. Enrichment, page capture and the app come next.
+**Status: phase 2 (triage).** The collector follows every current CT log (classic RFC 6962 and tiled [static-ct-api](https://c2sp.org/static-ct-api) logs), screens each certificate's names and stores candidates in SQLite. Triage then checks DNS, registration (RDAP) and hosting network, fetches the page twice (direct, and as a visitor from Facebook), compares it with the real outlet's page, and gives a total score. Campaign clustering and the app come next.
 
 ```bash
 make setup      # Python 3.12 env via uv
@@ -13,7 +13,29 @@ uv run python -m facade backtest --background domains.txt         # also count f
 uv run python -m facade collect                                   # runs until Ctrl+C; resumes where it stopped
 uv run python -m facade collect --logs Willow Nimbus              # only some logs
 uv run python -m facade candidates --min 20 --limit 20            # newest candidates as JSON lines
+HTTPS_PROXY=http://127.0.0.1:8888 uv run python -m facade triage  # runs until Ctrl+C; --once for one pass
+uv run python -m facade candidates --stage analyst                # what needs your review
+uv run python -m facade label lemonde.ltd confirmed --note "cloned homepage, fake article"
+uv run python -m facade precision                                 # stage counts and precision on your labels
 ```
+
+### Triage
+
+Suspect pages are fetched only through the HTTP proxy in `HTTPS_PROXY` (a VPN's or a server's), so the people running a fake site never see your own address. Without one, candidates wait in `waiting-for-proxy`; `--direct` overrides this on purpose. DNS, RDAP and the real outlets' pages are always fetched directly. Pages are read as HTML only: no JavaScript runs, so redirects done in JavaScript are not followed.
+
+| Stage | Meaning | Checked again |
+|---|---|---|
+| no-dns | Does not resolve yet | after 6 hours |
+| owned | Same name servers as the real outlet | |
+| waiting-for-proxy | Resolves; page not fetched because no proxy is set | after 6 hours |
+| fetch-failed | Page could not be loaded | after 6 hours |
+| parked | For-sale or empty page | |
+| compared | Compared with the real outlet; total under 60 | |
+| analyst | Total 60 or more: review it and `label` it | |
+
+The total adds the name score (up to 30), registration shortly before the certificate (6 or 10), likeness to the real outlet's page (up to 35: style classes, page structure, shared text, same icon, outlet name in the title) and behavior (up to 10: cloaking, redirects through other domains). Certificates that also cover a domain the outlet owns are skipped at collection.
+
+Phase 2 is done when at least half of what reaches `analyst` is a real impersonation over a week you label. That needs a proxy and a week of review.
 
 The collector starts each log at its current end, keeps its place per log in `facade.db`, and backs off when a log rate-limits it. A 3-minute run on 23 Nov 2026 read 37 logs at about 2,500–3,500 certificates a second and stored 6 candidates, roughly 3,000 a day. Following every log uses a lot of bandwidth; since each certificate is in at least two logs from different operators, `--logs` can trim that.
 

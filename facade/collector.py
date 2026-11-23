@@ -25,7 +25,10 @@ class Collector:
             self.stats["entries"] += 1
             if e is None:
                 continue
-            for name in set(e.names):
+            names = set(e.names)
+            if any(self.screen.owns(n) for n in names):  # a certificate that also covers spiegel.de is Spiegel's own
+                continue
+            for name in names:
                 self.stats["names"] += 1
                 hit = self.screen.check(name)
                 if hit["score"] >= PASS_SCORE:

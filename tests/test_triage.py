@@ -1,0 +1,113 @@
+import asyncio
+
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+
+from facade import enrich, pages, store, triage
+
+NAV = '<header class="lm-header lm-nav"><a class="lm-logo">Le Monde</a><ul class="lm-menu"><li>International</li>' \
+      '<li>Politique</li><li>Économie</li></ul></header>'
+REAL = f'<html><head><title>Le Monde.fr - Actualités</title><link rel="icon" href="/favicon.ico"></head><body>{NAV}' \
+       '<main class="lm-main"><article class="lm-article"><h1 class="lm-title">Une vraie nouvelle</h1>' \
+       '<p class="lm-body">' + "Le texte d'un article réel sur la politique européenne. " * 30 + '</p></article></main></body></html>'
+CLONE = REAL.replace("Une vraie nouvelle", "Une fausse nouvelle").replace("réel", "inventé")
+BLANK = "<html><head><title></title></head><body></body></html>"
+PARKED = "<html><head><title>lemonde.ltd</title></head><body>This domain is for sale! Buy this domain today.</body></html>"
+
+
+def page(html: str, url="https://x/") -> pages.Page:
+    p = pages.parse(pages.Page(url, status=200, final_url=url, chain=[url]), html)
+    p.icon = "abc"
+    return p
+
+
+def test_parse_and_similarity():
+    real, clone, blank = page(REAL), page(CLONE), page(BLANK)
+    assert real.title == "Le Monde.fr - Actualités" and real.icon_href == "/favicon.ico"
+    assert {"lm-header", "lm-article"} <= real.classes
+    sim = pages.similarity(clone, real)
+    assert sim["styles"] == 1.0 and sim["layout"] == 1.0 and sim["icon"] and 0.2 < sim["text"] < 1
+    assert pages.similarity(blank, real)["styles"] == 0.0
+    assert page(PARKED).parked and blank.empty and not real.parked
+
+
+def test_parse_rdap():
+    data = {"events": [{"eventAction": "registration", "eventDate": "2024-06-01T10:00:00Z"}],
+            "entities": [{"roles": ["registrar"], "vcardArray": ["vcard", [["version", {}, "text", "4.0"],
+                                                                            ["fn", {}, "text", "Example Registrar"]]]}]}
+    assert enrich.parse_rdap(data) == {"registered": "2024-06-01", "registrar": "Example Registrar"}
+    assert enrich.parse_rdap({}) == {"registered": None, "registrar": None}
+
+
+CAND = {"registrable": "lemonde.ltd", "score": 30, "first_seen": "2024-06-03T08:00:00+00:00",
+        "evidence": [{"points": 30, "why": "same name on a different domain", "imitates": "Le Monde", "real": "lemonde.fr"}]}
+INFO = {"ips": ["203.0.113.5"], "ns": ["ns1.bad.example"], "registered": "2024-06-01"}
+
+
+def test_score_stages():
+    assert triage.score(CAND, {**INFO, "ips": []}, [], True)[0] == "no-dns"
+    stage, total, _ = triage.score(CAND, {**INFO, "ns": ["ns1.lemonde.fr"]}, ["ns1.lemonde.fr"], True)
+    assert (stage, total) == ("owned", 0)
+    stage, total, ev = triage.score(CAND, INFO, ["ns1.lemonde.fr"], False)
+    assert (stage, total) == ("waiting-for-proxy", 40) and "Registered 2 days" in ev[1]["why"]
+    assert triage.score(CAND, INFO, [], True, page(PARKED), page(PARKED), page(REAL))[0] == "parked"
+
+
+def test_score_clone_reaches_analyst():
+    stage, total, ev = triage.score(CAND, INFO, [], True, page(BLANK), page(CLONE), page(REAL))
+    whys = " | ".join(e["why"] for e in ev)
+    assert stage == "analyst" and total == 30 + 10 + 35 + 8, whys
+    assert "Cloaked" in whys and "style classes" in whys
+    # an unrelated site on the lookalike name stays out of the analyst queue
+    other = page("<html><head><title>Bakery</title></head><body class='b'>" + "fresh bread daily " * 50 + "</body></html>")
+    assert triage.score(CAND, INFO, [], True, other, other, page(REAL))[0] == "compared"
+
+
+def test_triage_end_to_end(tmp_path, monkeypatch):
+    dns_answers = {("lemonde.ltd", "A"): (1, "203.0.113.5"), ("lemonde.ltd", "NS"): (2, "ns1.bad.example."),
+                   ("lemonde.fr", "NS"): (2, "ns1.lemonde.fr."),
+                   ("5.113.0.203.origin.asn.cymru.com", "TXT"): (16, '"64500 | 203.0.113.0/24 | ZZ | x | x"'),
+                   ("AS64500.asn.cymru.com", "TXT"): (16, '"64500 | ZZ | x | x | EXAMPLE-NET - Example"')}
+
+    async def doh(req):
+        hit = dns_answers.get((req.query["name"], req.query["type"]))
+        return web.json_response({"Status": 0, "Answer": [{"type": hit[0], "data": hit[1]}] if hit else []})
+
+    async def rdap(req):
+        return web.json_response({"events": [{"eventAction": "registration", "eventDate": "2024-06-01T00:00:00Z"}]})
+
+    async def site(req):
+        domain = req.match_info["domain"]
+        if domain == "lemonde.fr":
+            return web.Response(text=REAL, content_type="text/html")
+        social = "facebook" in req.headers.get("Referer", "")
+        return web.Response(text=CLONE if social else BLANK, content_type="text/html")
+
+    async def icon(req):
+        return web.Response(body=b"same-icon")
+
+    app = web.Application()
+    app.router.add_get("/dns", doh)
+    app.router.add_get("/rdap/{domain}", rdap)
+    app.router.add_get("/site/{domain}/", site)
+    app.router.add_get("/favicon.ico", icon)
+
+    db = store.connect(tmp_path / "t.db")
+    store.add_candidate(db, {"registrable": "lemonde.ltd", "domain": "www.lemonde.ltd", "score": 30,
+                             "evidence": CAND["evidence"]}, "Test CA", "Test log", "2024-06-03T08:00:00+00:00")
+
+    async def run():
+        async with TestServer(app) as server:
+            monkeypatch.setattr(enrich, "DOH", str(server.make_url("/dns")))
+            monkeypatch.setattr(enrich, "RDAP", str(server.make_url("/rdap/")))
+            monkeypatch.setattr(triage, "page_url", lambda d: str(server.make_url(f"/site/{d.removeprefix('www.')}/")))
+            await triage.Triage(db, direct=True).run(once=True)
+
+    asyncio.run(run())
+    [row] = store.candidates(db)
+    assert row["stage"] == "analyst" and row["total"] == 83, row["triage_evidence"]
+    assert row["details"]["asn"] == "AS64500 EXAMPLE-NET" and row["details"]["registered"] == "2024-06-01"
+    assert store.pending(db, 10) == []
+    assert store.set_verdict(db, "lemonde.ltd", "confirmed")
+    p = store.precision(db)
+    assert p["stages"] == {"analyst": 1} and p["precision"] == 1.0
