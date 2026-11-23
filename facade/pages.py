@@ -18,10 +18,33 @@ PARKED = re.compile(r"domain (is|may be) for sale|buy this domain|parked (free|d
 _extract = tldextract.TLDExtract(suffix_list_urls=())
 
 
-def proxy_configured() -> bool:
-    """True when HTTPS_PROXY/HTTP_PROXY is set; aiohttp sessions with trust_env=True then go through it."""
+TRACE = "https://www.cloudflare.com/cdn-cgi/trace"  # answers with the address a request came from
+
+
+def env_proxy() -> str:
+    """The HTTPS_PROXY/HTTP_PROXY environment variable, if set."""
     p = urllib.request.getproxies()
-    return bool(p.get("https") or p.get("http"))
+    return p.get("https") or p.get("http") or ""
+
+
+async def outside_address(session, proxy: str | None = None) -> str:
+    async with session.get(TRACE, proxy=proxy or None) as resp:
+        resp.raise_for_status()
+        text = await resp.text()
+    return next((ln[3:] for ln in text.splitlines() if ln.startswith("ip=")), "")
+
+
+async def check_proxy(session, proxy: str) -> dict:
+    """Your own outside address and the one sites see through the proxy; they must differ."""
+    own = await outside_address(session)
+    try:
+        seen = await outside_address(session, proxy)
+    except Exception as e:
+        return {"ok": False, "own": own, "message": f"The proxy did not work: {type(e).__name__}: {e}"[:200]}
+    ok = bool(seen) and seen != own
+    return {"ok": ok, "own": own, "proxy": seen,
+            "message": f"Sites will see {seen}, not your address {own}." if ok
+            else f"Sites would still see your own address {own}: this proxy does not hide it."}
 
 
 @dataclass
@@ -89,20 +112,20 @@ def parse(page: Page, html: str) -> Page:
     return page
 
 
-async def fetch(session, url: str, referer: str | None = None) -> Page:
+async def fetch(session, url: str, referer: str | None = None, proxy: str | None = None) -> Page:
     page = Page(url)
     headers = {"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9,de;q=0.8,fr;q=0.7"}
     if referer:
         headers["Referer"] = referer
     try:
-        async with session.get(url, headers=headers, max_redirects=10) as resp:
+        async with session.get(url, headers=headers, max_redirects=10, proxy=proxy or None) as resp:
             page.status = resp.status
             page.chain = [str(h.url) for h in resp.history] + [str(resp.url)]
             page.final_url = str(resp.url)
             raw = await resp.content.read(MAX_BYTES)
             parse(page, raw.decode(resp.charset or "utf-8", errors="replace"))
         icon_url = urljoin(page.final_url, page.icon_href or "/favicon.ico")
-        async with session.get(icon_url, headers=headers) as resp:
+        async with session.get(icon_url, headers=headers, proxy=proxy or None) as resp:
             if resp.status == 200:
                 page.icon = hashlib.sha256(await resp.content.read(MAX_BYTES)).hexdigest()[:16]
     except Exception as e:  # unreachable sites are common; record why and move on

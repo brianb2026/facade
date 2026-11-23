@@ -1,4 +1,7 @@
-.PHONY: setup test backtest
+.PHONY: setup test backtest app
+
+app:
+	uv run python -m facade app
 
 setup:
 	uv sync

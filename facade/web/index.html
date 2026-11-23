@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FACADE</title>
+<style>
+/* ANTA's palette: gray chrome, white framed panes, dense tables. */
+:root {
+  --bg: #ECECEC; --panel: #FFFFFF; --rule: #A3A3A3; --head: #E1E1E1; --line: #DDDDDD;
+  --text: #111111; --dim: #555555; --accent: #2A5DA8; --select: #D3E1F5; --critical: #B3261E; --ok: #2E8B3A;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 12px/1.45 var(--sans); }
+button, input, select { font: inherit; }
+.mono { font-family: var(--mono); }
+.dim { color: var(--dim); }
+.bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 8px; }
+.menubar { background: linear-gradient(#F6F6F6, #E7E7E7); border-bottom: 1px solid #C8C8C8; min-height: 26px; }
+.brand { font: 700 12px var(--mono); letter-spacing: .08em; }
+.sep { width: 1px; height: 20px; background: #BDBDBD; margin: 0 4px; }
+.tb { height: 22px; padding: 0 8px; border: 1px solid var(--rule); border-radius: 2px; background: #F7F7F7; cursor: pointer; }
+.tb:hover { background: var(--select); border-color: var(--accent); }
+.tb.primary { background: var(--accent); border-color: #1E4680; color: #fff; }
+.tb.stop { color: var(--critical); }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #B0B0B0; }
+.dot.on { background: var(--ok); } .dot.err { background: var(--critical); }
+.err { color: var(--critical); }
+.tabs { display: flex; gap: 2px; padding: 6px 8px 0; margin-bottom: -1px; }
+.tab { height: 24px; padding: 0 14px; border: 1px solid var(--rule); border-bottom: 0; border-radius: 3px 3px 0 0; background: #DADADA; cursor: pointer; }
+.tab.on { background: var(--panel); font-weight: 600; position: relative; z-index: 1; }
+main { flex: 1; min-height: 0; border-top: 1px solid var(--rule); padding: 4px; display: flex; }
+.view { flex: 1; min-height: 0; display: none; gap: 4px; }
+.view.on { display: flex; }
+.pane { background: var(--panel); border: 1px solid var(--rule); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.pane-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 26px; padding: 2px 8px;
+  background: linear-gradient(#EDEDED, #DCDCDC); border-bottom: 1px solid var(--rule); }
+.pane-head h2 { font-size: 12px; margin: 0; }
+.scroll { flex: 1; min-height: 0; overflow: auto; }
+.chip { height: 20px; padding: 0 8px; margin-right: -1px; border: 1px solid var(--rule); background: #F7F7F7; cursor: pointer; font-size: 11px; }
+.chip.on { background: var(--accent); border-color: #1E4680; color: #fff; position: relative; }
+table { border-collapse: collapse; width: 100%; }
+th { position: sticky; top: 0; background: linear-gradient(#F4F4F4, #E2E2E2); border-bottom: 1px solid var(--rule);
+  border-right: 1px solid #C8C8C8; text-align: left; font-weight: 400; padding: 1px 6px; white-space: nowrap; }
+td { border-bottom: 1px solid var(--line); padding: 2px 6px; white-space: nowrap; }
+td.num { text-align: right; font-family: var(--mono); }
+tbody tr { cursor: default; }
+tbody tr:hover td { background: #F1F5FB; }
+tbody tr.sel td { background: var(--select); }
+tr.fp td { color: #8A8A8A; text-decoration: line-through; }
+.stage { font-size: 11px; padding: 0 5px; border: 1px solid var(--rule); border-radius: 2px; background: #F7F7F7; }
+.stage.analyst { border-color: var(--critical); color: var(--critical); background: #FBEDEC; }
+.hot { color: var(--critical); font-weight: 600; }
+#detail { width: 440px; flex: none; }
+.detail-body { padding: 8px; display: grid; gap: 10px; }
+.detail-body h3 { margin: 0; font-size: 13px; font-family: var(--mono); overflow-wrap: anywhere; }
+.detail-body h4 { margin: 0 0 3px; font-size: 12px; }
+.ev { display: grid; grid-template-columns: 34px 1fr; gap: 2px 6px; }
+.ev .pts { font-family: var(--mono); text-align: right; color: #1F3F6E; }
+.ev .neg { color: var(--critical); }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 0; }
+dt { color: var(--dim); } dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-size: 11px; white-space: pre-line; }
+textarea { width: 100%; font: 12px var(--mono); }
+pre { margin: 0; padding: 6px 8px; font: 11px/1.4 var(--mono); white-space: pre-wrap; }
+.statusbar { display: flex; gap: 4px; flex-wrap: wrap; padding: 1px 4px; border-top: 1px solid var(--rule); font-size: 11px; color: var(--dim); }
+.statusbar > span { border: 1px solid #C4C4C4; border-right-color: #FAFAFA; border-bottom-color: #FAFAFA; padding: 0 6px; }
+.statusbar b { font: 400 11px var(--mono); color: var(--text); }
+.empty { padding: 16px; color: var(--dim); }
+.banner { padding: 6px 8px; background: #FFFFE8; border-bottom: 1px solid #D8D8B8; }
+.feed { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+.feed li { display: grid; grid-template-columns: 62px 64px 1fr; gap: 6px; padding: 2px 8px; border-bottom: 1px solid var(--line); }
+.feed .k { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--dim); }
+.feed li.hit { background: #FBEDEC; } .feed li.hit .k, .feed li.error .k, .feed li.error { color: var(--critical); }
+.feed li.triage .k { color: var(--accent); }
+.feed li.new { animation: flash 1.2s ease-out; }
+@keyframes flash { from { background: var(--select); } }
+@media (prefers-reduced-motion: reduce) { .feed li.new { animation: none; } }
+.ticker { list-style: none; margin: 0; padding: 4px 8px; font: 11px/1.6 var(--mono); color: var(--dim); }
+.col { display: flex; flex-direction: column; gap: 4px; min-width: 0; min-height: 0; }
+.links a { margin-right: 10px; }
+.section { border-top: 1px solid var(--line); padding-top: 8px; }
+.proxy-input { width: 230px; font-family: var(--mono); font-size: 11px; height: 22px; }
+.ok { color: var(--ok); }
+@media (max-width: 900px) { .view.on { flex-direction: column; } #detail { width: auto; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar menubar"><span class="brand">FACADE</span><span class="dim">Fake-outlet Campaign Analysis &amp; Detection Engine</span></div>
+  <div class="bar">
+    <span class="dot" id="c-dot"></span><b>Collector</b>
+    <button class="tb" id="c-btn">Start</button>
+    <span id="c-text" class="dim">stopped</span>
+    <span class="sep"></span>
+    <span class="dot" id="t-dot"></span><b>Triage</b>
+    <button class="tb" id="t-btn">Start</button>
+    <label class="dim"><input type="checkbox" id="direct"> fetch suspect pages directly (shows your IP)</label>
+    <span id="t-text" class="dim"></span>
+  </div>
+  <div class="bar" style="padding-top:0">
+    <b>Proxy</b>
+    <input class="proxy-input" id="proxy" placeholder="http://127.0.0.1:8888" aria-label="HTTP proxy address">
+    <button class="tb" id="proxy-save">Save</button>
+    <button class="tb" id="proxy-check">Check it hides my address</button>
+    <span id="proxy-text" class="dim"></span>
+  </div>
+  <nav class="tabs">
+    <button class="tab on" data-view="v-live">Live</button>
+    <button class="tab" data-view="v-cands">Candidates</button>
+    <button class="tab" data-view="v-backtest">Backtest</button>
+    <button class="tab" data-view="v-screen">Screen names</button>
+    <button class="tab" data-view="v-log">Log</button>
+  </nav>
+</header>
+
+<main>
+  <section class="view on" id="v-live">
+    <div class="pane" style="flex:1.4">
+      <div class="pane-head"><h2>What FACADE is doing</h2><span class="dim">newest first · hits, triage steps and errors as they happen</span></div>
+      <div class="banner dim">FACADE reads Certificate Transparency logs and checks the domains it finds. Watching Bluesky, Telegram and other social media is phase 4 and not built yet.</div>
+      <div class="scroll"><ul class="feed" id="feed"></ul><div class="empty" id="feed-empty">Nothing yet. Start the collector and triage above.</div></div>
+    </div>
+    <div class="col" style="flex:1">
+      <div class="pane" style="flex:1.6">
+        <div class="pane-head"><h2>Certificate Transparency logs</h2><span class="dim" id="logs-sum"></span></div>
+        <div class="scroll">
+          <table><thead><tr><th>Log</th><th>Type</th><th>Read</th><th>Behind</th><th>Status</th></tr></thead><tbody id="logs"></tbody></table>
+          <div class="empty" id="logs-empty">Start the collector to see each log here.</div>
+        </div>
+      </div>
+      <div class="pane" style="flex:1">
+        <div class="pane-head"><h2>Names going by</h2><span class="dim">1 in 97 of the names being screened</span></div>
+        <div class="scroll"><ul class="ticker" id="ticker"></ul></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="view" id="v-cands">
+    <div class="pane" style="flex:1">
+      <div class="pane-head">
+        <h2>Candidates</h2><span class="dim mono" id="count"></span>
+        <span id="stages"></span>
+        <label class="dim">min score <input id="min" type="number" value="0" min="0" style="width:52px"></label>
+        <span class="dim" id="prec"></span>
+      </div>
+      <div class="banner" id="proxy-banner" hidden></div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Seen (UTC)</th><th>Domain</th><th>Imitates</th><th>Stage</th><th>Score</th><th>Verdict</th><th>Top signal</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div class="empty" id="no-rows" hidden>No candidates yet. Start the collector; names that look like watched outlets appear here within minutes.</div>
+      </div>
+    </div>
+    <div class="pane" id="detail">
+      <div class="pane-head"><h2>Details</h2></div>
+      <div class="scroll"><div class="detail-body" id="detail-body"><div class="dim">Select a candidate.</div></div></div>
+    </div>
+  </section>
+
+  <section class="view" id="v-backtest">
+    <div class="pane" style="flex:1">
+      <div class="pane-head"><h2>Backtest: domains the DOJ seized from Doppelganger</h2><button class="tb primary" id="bt-run">Run</button><span class="dim" id="bt-sum"></span></div>
+      <div class="scroll"><table><thead><tr><th>Domain</th><th>Imitates</th><th>Scope</th><th>Score</th><th>Caught</th><th>First certificate</th><th>Days before seizure</th><th>Why</th></tr></thead><tbody id="bt-rows"></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="view" id="v-screen">
+    <div class="pane" style="flex:1">
+      <div class="pane-head"><h2>Screen names</h2><button class="tb primary" id="sc-run">Screen</button><span class="dim">one per line or separated by spaces</span></div>
+      <div style="padding:8px"><textarea id="sc-in" rows="4">washingtonpost.pm
+fox-news.top
+spiegel.de
+example.com</textarea></div>
+      <div class="scroll"><table><thead><tr><th>Name</th><th>Score</th><th>Imitates</th><th>Evidence</th></tr></thead><tbody id="sc-rows"></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="view" id="v-log">
+    <div class="pane" style="flex:1">
+      <div class="pane-head"><h2>Log</h2><span class="dim">collector and triage messages, newest last</span></div>
+      <div class="scroll" id="log-scroll"><pre id="log"></pre></div>
+    </div>
+  </section>
+</main>
+
+<footer class="statusbar">
+  <span>Certs/s: <b id="s-certs">0</b></span>
+  <span>Names/s: <b id="s-names">0</b></span>
+  <span>Certificates read: <b id="s-entries">0</b></span>
+  <span>Candidate hits: <b id="s-cands">0</b></span>
+  <span>Errors: <b id="s-errors">0</b></span>
+  <span>Proxy: <b id="s-proxy">not set</b></span>
+</footer>
+
+<script>
+const $ = s => document.querySelector(s);
+const STAGES = ["analyst", "compared", "waiting-for-proxy", "no-dns", "fetch-failed", "parked", "owned"];
+const VERDICTS = ["new", "investigating", "confirmed", "false-positive"];
+const STAGE_HELP = {
+  untriaged: "Found in a certificate; triage hasn't looked at it yet. While triage runs it picks up new candidates every minute, or press Re-check now.",
+  "no-dns": "The name doesn't point anywhere yet (fake sites are often set up later). Checked again every 6 hours.",
+  "waiting-for-proxy": "DNS, hosting and registration are checked. The page itself is only fetched through a proxy, so it stays here until you set one in the Proxy box (or tick “fetch suspect pages directly”). It is not stuck and won't move on its own.",
+  "fetch-failed": "The page could not be loaded. Tried again every 6 hours.",
+  parked: "A for-sale, parked or empty page. Nothing to compare.",
+  owned: "Same name servers as the real outlet, so it is most likely the outlet's own domain.",
+  compared: "Compared with the real outlet; score under 60, so probably unrelated.",
+  analyst: "Score 60 or more: looks like an impersonation. Review it and set a verdict.",
+};
+const state = { stage: "", selected: null, rows: [], rendered: "", seen: 0 };
+
+// Build elements from text only: domains and page titles come from strangers.
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e[k] = v;
+  }
+  for (const k of kids) if (k != null) e.append(k instanceof Node ? k : String(k));
+  return e;
+}
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : { method: "POST", headers: { "X-Facade": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+// ---- tabs
+document.querySelectorAll(".tab").forEach(t => t.onclick = () => {
+  document.querySelectorAll(".tab").forEach(x => x.classList.toggle("on", x === t));
+  document.querySelectorAll(".view").forEach(v => v.classList.toggle("on", v.id === t.dataset.view));
+});
+function showTab(id) { document.querySelector(`.tab[data-view="${id}"]`).click(); }
+
+// ---- status, controls and the Live tab
+let status = null;
+async function refreshStatus() {
+  try { status = await api("/api/status"); } catch { $("#c-text").textContent = "dashboard server not reachable"; return; }
+  const c = status.collector, t = status.triage, px = status.proxy;
+  $("#c-dot").className = "dot " + (c.error ? "err" : c.running ? "on" : "");
+  $("#c-btn").textContent = c.running ? "Stop" : "Start";
+  $("#c-btn").className = "tb " + (c.running ? "stop" : "primary");
+  $("#c-text").textContent = c.error ? "stopped: " + c.error : c.running ? `${c.rates.entries.toLocaleString()} certs/s · ${c.rates.names.toLocaleString()} names/s` : "stopped";
+  $("#c-text").className = c.error ? "err" : "dim";
+  $("#t-dot").className = "dot " + (t.error ? "err" : t.running ? "on" : "");
+  $("#t-btn").textContent = t.running ? "Stop" : "Start";
+  $("#t-btn").className = "tb " + (t.running ? "stop" : "primary");
+  $("#direct").disabled = t.running;
+  const fetching = px.url ? "pages through the proxy" : t.direct ? "pages directly" : "no proxy: pages not fetched";
+  $("#t-text").textContent = t.error ? "stopped: " + t.error : t.running ? `${t.state} · ${fetching}` : "stopped";
+  $("#t-text").className = t.error ? "err" : "dim";
+  if (document.activeElement !== $("#proxy") && !$("#proxy").dataset.edited) $("#proxy").value = px.saved;
+  if (!$("#proxy-text").dataset.result)
+    $("#proxy-text").textContent = px.source === "environment" ? `using HTTPS_PROXY ${px.url}` : px.url ? "" : "not set: suspect pages are not fetched";
+
+  $("#s-certs").textContent = c.rates.entries; $("#s-names").textContent = c.rates.names;
+  $("#s-entries").textContent = c.stats.entries.toLocaleString(); $("#s-cands").textContent = c.stats.candidates.toLocaleString();
+  $("#s-errors").textContent = c.stats.errors; $("#s-proxy").textContent = px.url ? "set" : "not set";
+  const p = status.precision;
+  $("#prec").textContent = p.precision == null ? "precision: label analyst-stage candidates to measure it"
+    : `precision ${Math.round(p.precision * 100)}% (${p.confirmed} confirmed, ${p.false_positive} false positives)`;
+  renderStageChips(p.stages);
+  const waiting = p.stages["waiting-for-proxy"] || 0;
+  $("#proxy-banner").hidden = !(waiting && !px.url && !t.direct);
+  $("#proxy-banner").textContent = `${waiting} candidate${waiting > 1 ? "s are" : " is"} waiting for a proxy. That stage doesn't finish on its own: ` +
+    "set a proxy in the Proxy box above (or tick “fetch suspect pages directly”) and triage checks them on its next pass.";
+
+  renderLive(c);
+  const sc = $("#log-scroll"), atEnd = sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4;
+  $("#log").textContent = status.log.join("\n");
+  if (atEnd) sc.scrollTop = sc.scrollHeight;
+}
+
+function renderLive(c) {
+  const events = status.activity;
+  $("#feed-empty").hidden = events.length > 0;
+  $("#feed").replaceChildren(...events.slice().reverse().map(e =>
+    el("li", { class: e.kind + (e.id > state.seen && state.seen ? " new" : "") },
+      el("span", { class: "mono dim" }, e.t), el("span", { class: "k" }, e.kind), el("span", {}, e.text))));
+  state.seen = Math.max(state.seen, ...events.map(e => e.id), 0);
+  $("#logs-empty").hidden = c.logs.length > 0;
+  const behind = c.logs.reduce((a, l) => a + l.behind, 0);
+  $("#logs-sum").textContent = c.logs.length ? `${c.logs.length} logs · ${behind.toLocaleString()} entries to catch up on` : "";
+  $("#logs").replaceChildren(...c.logs.map(l => el("tr", {},
+    el("td", {}, l.name), el("td", { class: "dim" }, l.tiled ? "tiled" : "classic"),
+    el("td", { class: "num" }, l.read.toLocaleString()), el("td", { class: "num" }, l.behind.toLocaleString()),
+    el("td", { class: l.error ? "err" : "ok" }, l.error || (l.behind > 1000 ? "catching up" : "up to date")))));
+  $("#ticker").replaceChildren(...c.recent_names.slice().reverse().map(n => el("li", {}, n)));
+}
+
+$("#c-btn").onclick = () => api(`/api/collector/${status?.collector.running ? "stop" : "start"}`, {}).then(refreshStatus);
+$("#t-btn").onclick = () => api(`/api/triage/${status?.triage.running ? "stop" : "start"}`, { direct: $("#direct").checked }).then(refreshStatus);
+$("#proxy").oninput = () => { $("#proxy").dataset.edited = "1"; delete $("#proxy-text").dataset.result; };
+$("#proxy-save").onclick = async () => {
+  try {
+    await api("/api/proxy", { url: $("#proxy").value.trim() });
+    delete $("#proxy").dataset.edited;
+    $("#proxy-text").textContent = $("#proxy").value.trim() ? "saved; check that it hides your address" : "cleared";
+    $("#proxy-text").className = "dim"; $("#proxy-text").dataset.result = "1";
+    refreshStatus();
+  } catch (e) { $("#proxy-text").textContent = e.message; $("#proxy-text").className = "err"; $("#proxy-text").dataset.result = "1"; }
+};
+$("#proxy-check").onclick = async () => {
+  $("#proxy-text").textContent = "checking…"; $("#proxy-text").className = "dim"; $("#proxy-text").dataset.result = "1";
+  try {
+    const r = await api("/api/proxy/check", { url: $("#proxy").value.trim() });
+    $("#proxy-text").textContent = r.message; $("#proxy-text").className = r.ok ? "ok" : "err";
+  } catch (e) { $("#proxy-text").textContent = e.message; $("#proxy-text").className = "err"; }
+};
+
+function renderStageChips(counts) {
+  const all = Object.values(counts).reduce((a, b) => a + b, 0);
+  const chips = [["", `All ${all}`], ...STAGES.filter(s => counts[s]).map(s => [s, `${s} ${counts[s]}`])];
+  if (counts.untriaged) chips.push(["untriaged", `untriaged ${counts.untriaged}`]);
+  $("#stages").replaceChildren(...chips.map(([s, text]) =>
+    el("button", { class: "chip" + (state.stage === s ? " on" : ""), title: STAGE_HELP[s] || "",
+                   onclick: () => { state.stage = s; refreshCandidates(); refreshStatus(); } }, text)));
+}
+
+// ---- candidates
+async function refreshCandidates() {
+  const q = new URLSearchParams({ min: $("#min").value || 0, limit: 500 });
+  if (state.stage && state.stage !== "untriaged") q.set("stage", state.stage);
+  let rows = await api("/api/candidates?" + q);
+  if (state.stage === "untriaged") rows = rows.filter(r => !r.stage);
+  state.rows = rows;
+  $("#count").textContent = `${rows.length} shown`;
+  $("#no-rows").hidden = rows.length > 0;
+  $("#rows").replaceChildren(...rows.map(r => {
+    const score = r.total ?? r.score, top = (r.triage_evidence || r.evidence)[0];
+    return el("tr", { class: (r.registrable === state.selected ? "sel" : "") + (r.verdict === "false-positive" ? " fp" : ""),
+                      onclick: () => select(r.registrable) },
+      el("td", { class: "mono" }, r.first_seen.slice(0, 16).replace("T", " ")),
+      el("td", { class: "mono" }, r.name),
+      el("td", {}, r.evidence[0].real),
+      el("td", {}, el("span", { class: "stage " + (r.stage || ""), title: STAGE_HELP[r.stage || "untriaged"] }, r.stage || "untriaged")),
+      el("td", { class: "num" + (score >= 60 ? " hot" : "") }, score),
+      el("td", {}, r.verdict || ""),
+      el("td", { class: "dim" }, top ? top.why : ""));
+  }));
+  // Keep the open details current (triage may have just finished it), unless you're typing a note.
+  const r = rows.find(x => x.registrable === state.selected);
+  if (r && JSON.stringify(r) !== state.rendered && !document.activeElement?.closest("#detail")) renderDetail(r);
+}
+$("#min").oninput = refreshCandidates;
+
+function select(domain) {
+  state.selected = domain;
+  document.querySelectorAll("#rows tr").forEach((tr, i) => tr.classList.toggle("sel", state.rows[i]?.registrable === domain));
+  const r = state.rows.find(x => x.registrable === domain);
+  if (r) renderDetail(r);
+}
+
+function kv(pairs) {
+  return el("dl", {}, ...pairs.filter(([, v]) => v != null && v !== "" && !(Array.isArray(v) && !v.length))
+    .flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, Array.isArray(v) ? v.join("\n") : v)]));
+}
+
+function evidenceList(items) {
+  return el("div", { class: "ev" }, ...items.flatMap(e => [
+    el("span", { class: "pts" + (e.points < 0 ? " neg" : "") }, (e.points > 0 ? "+" : "") + e.points), el("span", {}, e.why)]));
+}
+
+function renderDetail(r) {
+  state.rendered = JSON.stringify(r);
+  const domain = r.registrable, d = r.details || {}, stage = r.stage || "untriaged";
+  const host = r.name.replace(/^\*\./, "");
+  const evidence = r.triage_evidence || r.evidence.slice(0, 1).map(e => ({ points: e.points, why: `Name: ${e.why} (${e.real})` }));
+  const total = r.total ?? r.score;
+  const note = el("input", { type: "text", value: r.note || "", placeholder: "what you checked", style: "width:100%" });
+  const said = el("span", { class: "dim" });
+  const saveVerdict = v => api("/api/label", { domain, verdict: v, note: note.value })
+    .then(() => { said.textContent = "saved"; refreshCandidates(); refreshStatus(); })
+    .catch(e => { said.textContent = e.message; said.className = "err"; });
+  const related = el("div", { class: "dim" }, "looking…");
+  api("/api/related?" + new URLSearchParams({ domain })).then(rows => related.replaceChildren(
+    ...(rows.length ? rows.map(x => el("div", {}, el("a", { href: "#", onclick: ev => { ev.preventDefault(); openCandidate(x.registrable); } }, x.registrable), ` · ${x.via}`))
+      : [r.details ? "No other candidate shares its address or name servers." : "Known after triage checks its DNS."])));
+  const recheckMsg = el("span", { class: "dim" });
+  const link = (text, url) => el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, text);
+  const enc = encodeURIComponent(domain);
+
+  $("#detail-body").replaceChildren(...[
+    el("div", {}, el("h3", {}, host),
+      el("div", { style: "margin-top:4px" }, el("span", { class: "stage " + stage }, stage), " ",
+        el("b", { class: total >= 60 ? "hot" : "" }, `score ${total}`), el("span", { class: "dim" }, ` · imitates ${r.evidence[0].imitates} (${r.evidence[0].real})`)),
+      el("p", { class: "dim", style: "margin:6px 0 0" }, STAGE_HELP[stage])),
+    el("div", {},
+      el("button", { class: "tb", onclick: () => { recheckMsg.textContent = "re-checking; follow it in the Live tab"; api("/api/recheck", { domain }).catch(e => recheckMsg.textContent = e.message); } }, "Re-check now"), " ",
+      el("button", { class: "tb", onclick: () => navigator.clipboard.writeText(domain.replace(/\./g, "[.]")).then(() => recheckMsg.textContent = "copied " + domain.replace(/\./g, "[.]")).catch(() => recheckMsg.textContent = domain.replace(/\./g, "[.]")) }, "Copy defanged"), " ",
+      recheckMsg),
+    el("div", { class: "section" }, el("h4", {}, "Why it scored"), evidenceList(evidence)),
+    r.evidence.length > 1 ? el("div", { class: "section" }, el("h4", {}, "Other name matches"),
+      evidenceList(r.evidence.slice(1).map(e => ({ points: e.points, why: `${e.why}: ${e.imitates} (${e.real})` })))) : null,
+    el("div", { class: "section" }, el("h4", {}, "Certificate"),
+      kv([["First seen", r.first_seen.replace("T", " ")], ["Last seen", r.last_seen.replace("T", " ")], ["Certificates", r.certs],
+          ["Issuer", r.issuer], ["Log", r.log]])),
+    el("div", { class: "section" }, el("h4", {}, "Infrastructure"),
+      r.details ? kv([["Addresses", d.ips], ["Network", d.asn], ["Name servers", d.ns], ["Registered", d.registered],
+                      ["Registrar", d.registrar], ["Checked", r.checked ? r.checked + " UTC" : null]])
+                : el("div", { class: "dim" }, "Not checked yet.")),
+    el("div", { class: "section" }, el("h4", {}, "Page"),
+      d.final_url || d.error ? kv([["Title", d.title], ["Final URL", d.final_url], ["Redirects", (d.chain || []).length > 1 ? d.chain : null], ["Fetch error", d.error]])
+        : el("div", { class: "dim" }, stage === "waiting-for-proxy" ? "Not fetched: set a proxy first." : "Not fetched.")),
+    el("div", { class: "section" }, el("h4", {}, "Shares infrastructure with"), related),
+    el("div", { class: "section links" }, el("h4", {}, "Look it up elsewhere (these don't visit the site)"),
+      link("crt.sh certificates", `https://crt.sh/?q=${enc}`), link("urlscan.io", `https://urlscan.io/search/#domain:${enc}`),
+      link("VirusTotal", `https://www.virustotal.com/gui/domain/${enc}`), link("RDAP", `https://rdap.org/domain/${enc}`)),
+    el("div", { class: "section" }, el("h4", {}, "Verdict"),
+      el("div", {}, ...VERDICTS.map(v => el("button", { class: "chip" + ((r.verdict || "") === v ? " on" : ""), onclick: () => saveVerdict(v) }, v))),
+      el("div", { style: "margin-top:4px; display:flex; gap:4px" }, note, el("button", { class: "tb", onclick: () => saveVerdict(r.verdict || "investigating") }, "Save note")),
+      said),
+    el("div", { class: "dim section" }, "To open the site itself, use a VM or the proxy: ", el("span", { class: "mono" }, `https://${host}/`)),
+  ].filter(Boolean));
+}
+
+async function openCandidate(domain) {
+  state.stage = ""; $("#min").value = 0; state.selected = domain;
+  await refreshCandidates(); select(domain); showTab("v-cands");
+}
+
+// ---- backtest
+$("#bt-run").onclick = async () => {
+  $("#bt-sum").textContent = "running…";
+  const res = await api("/api/backtest"), s = res.summary;
+  $("#bt-sum").textContent = `recall ${s.flagged}/${s.watched_impersonations}` +
+    (s.median_lead_days != null ? ` · median ${s.median_lead_days} days between first certificate and seizure` : " · certificate dates not fetched yet (run `make backtest` when crt.sh is up)");
+  $("#bt-rows").replaceChildren(...res.rows.sort((a, b) => a.scope.localeCompare(b.scope) || b.score - a.score).map(o =>
+    el("tr", {}, el("td", { class: "mono" }, o.domain), el("td", {}, o.imitates_domain), el("td", {}, o.scope),
+      el("td", { class: "num" }, o.score), el("td", { class: o.flagged ? "" : "dim" }, o.flagged ? "yes" : "no"),
+      el("td", { class: "mono" }, o.first_cert || ""), el("td", { class: "num" }, o.lead_days ?? ""), el("td", { class: "dim" }, o.why))));
+};
+
+// ---- screen names
+$("#sc-run").onclick = async () => {
+  const res = await api("/api/screen?" + new URLSearchParams({ names: $("#sc-in").value }));
+  $("#sc-rows").replaceChildren(...res.map(r => el("tr", {},
+    el("td", { class: "mono" }, r.domain), el("td", { class: "num" + (r.score >= 15 ? " hot" : "") }, r.score),
+    el("td", {}, r.evidence[0] ? `${r.evidence[0].imitates} (${r.evidence[0].real})` : ""),
+    el("td", { class: "dim" }, r.evidence.map(e => `${e.points}: ${e.why}`).join(" · ")))));
+};
+
+refreshStatus(); refreshCandidates();
+setInterval(refreshStatus, 2000);
+setInterval(refreshCandidates, 4000);
+</script>
+</body>
+</html>

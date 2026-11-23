@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS verdicts (
     note        TEXT NOT NULL DEFAULT '',
     at          TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 RETRY = ("no-dns", "waiting-for-proxy", "fetch-failed")  # stages worth checking again later
 RETRY_AFTER = "-6 hours"
@@ -56,8 +57,19 @@ def set_position(db: sqlite3.Connection, log: str, index: int) -> None:
                (log, index))
 
 
-def add_candidate(db: sqlite3.Connection, hit: dict, issuer: str, log: str, seen: str) -> None:
-    db.execute("""
+def get_setting(db: sqlite3.Connection, key: str, default: str = "") -> str:
+    row = db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else default
+
+
+def set_setting(db: sqlite3.Connection, key: str, value: str) -> None:
+    db.execute("INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+    db.commit()
+
+
+def add_candidate(db: sqlite3.Connection, hit: dict, issuer: str, log: str, seen: str) -> bool:
+    """Stores or updates a candidate; True when the domain is new."""
+    return db.execute("""
         INSERT INTO candidates (registrable, name, score, evidence, issuer, log, first_seen, last_seen)
         VALUES (:registrable, :domain, :score, :evidence, :issuer, :log, :seen, :seen)
         ON CONFLICT(registrable) DO UPDATE SET
@@ -67,17 +79,20 @@ def add_candidate(db: sqlite3.Connection, hit: dict, issuer: str, log: str, seen
             name = CASE WHEN excluded.score > score THEN excluded.name ELSE name END,
             evidence = CASE WHEN excluded.score > score THEN excluded.evidence ELSE evidence END,
             score = max(score, excluded.score)
-    """, {**hit, "evidence": json.dumps(hit["evidence"], ensure_ascii=False), "issuer": issuer, "log": log, "seen": seen})
+        RETURNING certs
+    """, {**hit, "evidence": json.dumps(hit["evidence"], ensure_ascii=False), "issuer": issuer, "log": log,
+          "seen": seen}).fetchone()[0] == 1
 
 
-def candidates(db: sqlite3.Connection, min_score: int = 0, limit: int = 50, stage: str | None = None) -> list[dict]:
+def candidates(db: sqlite3.Connection, min_score: int = 0, limit: int = 50, stage: str | None = None,
+               registrable: str | None = None) -> list[dict]:
     """Candidates newest first, with their triage result and verdict when they have one.
     min_score applies to the triage total once there is one, else to the name score."""
     rows = db.execute("""
-        SELECT c.*, t.stage, t.total, t.evidence AS triage_evidence, t.details, v.verdict, v.note
+        SELECT c.*, t.stage, t.total, t.evidence AS triage_evidence, t.details, t.checked, v.verdict, v.note
         FROM candidates c LEFT JOIN triage t USING (registrable) LEFT JOIN verdicts v USING (registrable)
-        WHERE coalesce(t.total, c.score) >= ? AND (? IS NULL OR t.stage = ?)
-        ORDER BY c.first_seen DESC LIMIT ?""", (min_score, stage, stage, limit))
+        WHERE coalesce(t.total, c.score) >= ? AND (? IS NULL OR t.stage = ?) AND (? IS NULL OR c.registrable = ?)
+        ORDER BY c.first_seen DESC LIMIT ?""", (min_score, stage, stage, registrable, registrable, limit))
     out = []
     for r in rows:
         row = {**dict(r), "evidence": json.loads(r["evidence"])}
@@ -87,14 +102,30 @@ def candidates(db: sqlite3.Connection, min_score: int = 0, limit: int = 50, stag
     return out
 
 
-def pending(db: sqlite3.Connection, limit: int) -> list[dict]:
-    """Candidates never triaged, then ones in a retry stage last checked over 6 hours ago."""
+def pending(db: sqlite3.Connection, limit: int, fetching: bool = False) -> list[dict]:
+    """Candidates never triaged, then ones in a retry stage last checked over 6 hours ago.
+    Once pages can be fetched, everything waiting for a proxy is due at once."""
     rows = db.execute(f"""
         SELECT c.* FROM candidates c LEFT JOIN triage t USING (registrable)
         WHERE t.registrable IS NULL
+           OR (t.stage = 'waiting-for-proxy' AND ?)
            OR (t.stage IN ({",".join("?" * len(RETRY))}) AND t.checked < datetime('now', ?))
-        ORDER BY t.registrable IS NOT NULL, c.first_seen LIMIT ?""", (*RETRY, RETRY_AFTER, limit))
+        ORDER BY t.registrable IS NOT NULL, c.first_seen LIMIT ?""", (fetching, *RETRY, RETRY_AFTER, limit))
     return [{**dict(r), "evidence": json.loads(r["evidence"])} for r in rows]
+
+
+def related(db: sqlite3.Connection, registrable: str, limit: int = 30) -> list[dict]:
+    """Other candidates on the same address or the same set of name servers."""
+    rows = db.execute("""
+        SELECT t2.registrable, 'same address ' || a.value AS via
+        FROM triage t1, json_each(t1.details, '$.ips') a, triage t2, json_each(t2.details, '$.ips') b
+        WHERE t1.registrable = :r AND t2.registrable != :r AND a.value = b.value
+        UNION
+        SELECT t2.registrable, 'same name servers' FROM triage t1, triage t2
+        WHERE t1.registrable = :r AND t2.registrable != :r AND json_array_length(t1.details, '$.ns') > 0
+          AND json_extract(t1.details, '$.ns') = json_extract(t2.details, '$.ns')
+        LIMIT :n""", {"r": registrable, "n": limit})
+    return [dict(r) for r in rows]
 
 
 def save_triage(db, registrable: str, stage: str, total: int, evidence: list, details: dict) -> None:

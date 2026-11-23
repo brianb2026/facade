@@ -6,7 +6,7 @@ import logging
 
 import aiohttp
 
-from . import enrich, pages, store
+from . import activity, enrich, pages, store
 
 log = logging.getLogger("facade.triage")
 ANALYST_SCORE = 60  # total needed to reach the analyst's queue
@@ -82,51 +82,93 @@ def page_url(domain: str) -> str:
 
 
 class Triage:
-    def __init__(self, db, direct: bool = False):
+    def __init__(self, db, direct: bool = False, proxy: str = ""):
         self.db, self.direct = db, direct
+        self.proxy = proxy or pages.env_proxy()  # suspect pages go through this; DNS, RDAP and real outlets don't
         self.refs: dict[str, tuple[list[str], pages.Page]] = {}  # real domain -> (name servers, home page)
+        self.state = "stopped"
 
-    async def reference(self, plain, real: str) -> tuple[list[str], pages.Page]:
+    @property
+    def fetching(self) -> bool:
+        return self.direct or bool(self.proxy)
+
+    @staticmethod
+    def session() -> aiohttp.ClientSession:
+        # rdap.org answers 403 to aiohttp's default User-Agent; page fetches send a browser's own.
+        return aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), headers={"User-Agent": "facade-triage"})
+
+    async def reference(self, session, real: str) -> tuple[list[str], pages.Page]:
         if real not in self.refs:  # the real outlet is legitimate, so it is fetched directly
-            ns = sorted(await enrich.dns(plain, real, "NS"))
-            self.refs[real] = (ns, await pages.fetch(plain, page_url(real)))  # redirects to www. where needed
+            activity.add("triage", f"fetching the real site {real} to compare clones against")
+            ns = sorted(await enrich.dns(session, real, "NS"))
+            self.refs[real] = (ns, await pages.fetch(session, page_url(real)))  # redirects to www. where needed
         return self.refs[real]
 
-    async def one(self, plain, suspect, cand: dict) -> None:
-        name = cand["name"].removeprefix("*.")
-        info = await enrich.enrich(plain, cand["registrable"])
-        real_ns, ref = await self.reference(plain, cand["evidence"][0]["real"])
-        fetching = self.direct or pages.proxy_configured()
+    async def one(self, session, cand: dict) -> None:
+        reg, name = cand["registrable"], cand["name"].removeprefix("*.")
+        say = lambda text: activity.add("triage", f"{reg}: {text}")  # noqa: E731
+        say("looking up DNS, name servers, hosting network and registration")
+        info = await enrich.enrich(session, reg)
+        say(f"resolves to {', '.join(info['ips'][:3]) or 'nothing'}"
+            + (f" on {info['asn']}" if info["asn"] else "")
+            + (f"; registered {info['registered']} with {info['registrar'] or 'unknown registrar'}" if info.get("registered") else ""))
+        real_ns, ref = await self.reference(session, cand["evidence"][0]["real"])
         direct = social = None
-        if fetching and info["ips"]:
-            direct = await pages.fetch(suspect, page_url(name))
-            social = await pages.fetch(suspect, page_url(name), referer=pages.SOCIAL_REFERER)
-        stage, total, ev = score(cand, info, real_ns, fetching, direct, social, ref)
+        if self.fetching and info["ips"]:
+            how = "through the proxy" if self.proxy else "directly from this machine"
+            direct = await pages.fetch(session, page_url(name), proxy=self.proxy)
+            say(f"fetched {how}: {_describe(direct)}")
+            social = await pages.fetch(session, page_url(name), referer=pages.SOCIAL_REFERER, proxy=self.proxy)
+            say(f"fetched again as a visitor from Facebook: {_describe(social)}")
+        elif info["ips"]:
+            say("page not fetched: no proxy set (it waits until you set one)")
+        stage, total, ev = score(cand, info, real_ns, self.fetching, direct, social, ref)
         page = social or direct
         details = {**info, "final_url": page.final_url if page else None, "chain": page.chain if page else [],
                    "title": page.title if page else None, "error": page.error if page else None}
-        store.save_triage(self.db, cand["registrable"], stage, total, ev, details)
+        store.save_triage(self.db, reg, stage, total, ev, details)
         self.db.commit()
-        log.info("%-8s %3d %s", stage, total, cand["registrable"])
+        say(f"result: {stage}, score {total}")
+        log.info("%-8s %3d %s", stage, total, reg)
+
+    async def check_now(self, registrable: str) -> None:
+        """Triage one candidate right away (the dashboard's Re-check button)."""
+        [cand] = store.candidates(self.db, registrable=registrable, limit=1)
+        async with self.session() as session:
+            await self.one(session, cand)
 
     async def run(self, once: bool = False, limit: int = 200, workers: int = 8) -> None:
-        timeout = aiohttp.ClientTimeout(total=30)
         sem = asyncio.Semaphore(workers)
-        # trust_env makes suspect fetches use HTTPS_PROXY; DNS, RDAP and real outlets go out directly.
-        # rdap.org answers 403 to aiohttp's default User-Agent
-        async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": "facade-triage"}) as plain, \
-                aiohttp.ClientSession(timeout=timeout, trust_env=True) as suspect:
+        try:
+            await self._loop(sem, once, limit)
+        finally:
+            self.state = "stopped"
+
+    async def _loop(self, sem, once: bool, limit: int) -> None:
+        async with self.session() as session:
             while True:
-                rows = store.pending(self.db, limit)
+                rows = store.pending(self.db, limit, fetching=self.fetching)
+                if rows:
+                    self.state = f"checking {len(rows)} candidates"
+                    activity.add("triage", f"checking {len(rows)} candidates")
 
                 async def guarded(c):
                     async with sem:
                         try:
-                            await self.one(plain, suspect, c)
+                            await self.one(session, c)
                         except Exception as e:  # one bad candidate must not stop the queue; it is retried later
                             log.warning("%s: %s", c["registrable"], e)
+                            activity.add("error", f"{c['registrable']}: triage failed ({type(e).__name__}: {e})"[:200])
 
                 await asyncio.gather(*(guarded(c) for c in rows))
                 if once:
                     return
+                self.state = "idle: queue empty, looking again every 60 s"
                 await asyncio.sleep(60)
+
+
+def _describe(p: pages.Page) -> str:
+    if p.error:
+        return f"failed ({p.error[:80]})"
+    hops = f", via {len(p.chain) - 1} redirect{'s' if len(p.chain) > 2 else ''}" if len(p.chain) > 1 else ""
+    return f"HTTP {p.status}, {len(p.words):,} words, title “{p.title[:60]}”{hops}"

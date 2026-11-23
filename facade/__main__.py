@@ -40,6 +40,10 @@ def main(argv=None) -> int:
     lb.add_argument("--db", default="facade.db")
     pr = sub.add_parser("precision", help="stage counts and precision of the analyst queue on your labels")
     pr.add_argument("--db", default="facade.db")
+    ap = sub.add_parser("app", help="open the dashboard in your browser (runs until Ctrl+C)")
+    ap.add_argument("--db", default="facade.db")
+    ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--no-browser", action="store_true")
     a = p.parse_args(argv)
 
     if a.cmd == "screen":
@@ -58,20 +62,24 @@ def main(argv=None) -> int:
         except KeyboardInterrupt:
             pass
     elif a.cmd == "triage":
-        from .pages import proxy_configured
         from .triage import Triage
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-        if not (a.direct or proxy_configured()):
-            logging.warning("No HTTPS_PROXY set: suspect pages will not be fetched (stage waiting-for-proxy). "
-                            "Set a proxy, or pass --direct to fetch from this machine's own address.")
+        db = store.connect(a.db)
+        t = Triage(db, direct=a.direct, proxy=store.get_setting(db, "proxy"))  # the dashboard's proxy, else HTTPS_PROXY
+        if not t.fetching:
+            logging.warning("No proxy set: suspect pages will not be fetched (stage waiting-for-proxy). Set one in the "
+                            "dashboard or HTTPS_PROXY, or pass --direct to fetch from this machine's own address.")
         try:
-            asyncio.run(Triage(store.connect(a.db), direct=a.direct).run(once=a.once, limit=a.limit))
+            asyncio.run(t.run(once=a.once, limit=a.limit))
         except KeyboardInterrupt:
             pass
     elif a.cmd == "label":
         if not store.set_verdict(store.connect(a.db), a.domain.lower(), a.verdict, a.note):
             print(f"{a.domain} is not a stored candidate (use its registrable domain, e.g. fox-news.top)")
             return 1
+    elif a.cmd == "app":
+        from .app import serve
+        serve(a.db, a.port, open_browser=not a.no_browser)
     elif a.cmd == "precision":
         print(json.dumps(store.precision(store.connect(a.db)), indent=1))
     else:

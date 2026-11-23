@@ -4,6 +4,23 @@ Finds fake copies of news outlets and government sites as they are set up, from 
 
 **Status: phase 2 (triage).** The collector follows every current CT log (classic RFC 6962 and tiled [static-ct-api](https://c2sp.org/static-ct-api) logs), screens each certificate's names and stores candidates in SQLite. Triage then checks DNS, registration (RDAP) and hosting network, fetches the page twice (direct, and as a visitor from Facebook), compares it with the real outlet's page, and gives a total score. Campaign clustering and the app come next.
 
+### Dashboard
+
+```bash
+make setup      # first time only
+make app        # opens http://127.0.0.1:8080/ in your browser; Ctrl+C in the Terminal to stop
+```
+
+From the dashboard you can:
+- start and stop the collector and triage, and set the proxy (with a check that it really hides your address);
+- watch the **Live** tab: every hit, every triage step, each CT log's progress and errors, and a sample of the names going by;
+- browse candidates by stage; the details pane explains the stage, lists every evidence line, the certificate, infrastructure and page, other candidates on the same address or name servers, and safe lookup links (crt.sh, urlscan, VirusTotal, RDAP); re-check a candidate on demand, copy it defanged, and set a verdict with a note;
+- run the backtest, screen names by hand and read the log.
+
+`waiting-for-proxy` never finishes on its own: set a proxy (or allow direct fetching) and those candidates are checked on triage's next pass. Social media watching (Bluesky, Telegram) is phase 4 and not built yet. It only answers on this machine (127.0.0.1) and refuses requests from other websites. `uv run python -m facade app --db other.db --port 8081` uses another database or port.
+
+### Command line
+
 ```bash
 make setup      # Python 3.12 env via uv
 make test

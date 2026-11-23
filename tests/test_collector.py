@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.oid import NameOID
 
-from facade import ct, store
+from facade import activity, ct, store
 from facade.collector import Collector
 
 TS = 1_780_000_000_000  # ms
@@ -118,4 +118,8 @@ def test_collector_reads_both_kinds_of_log(tmp_path):
     assert found["fox-news.top"]["name"] == "www.fox-news.top"
     assert found["washingtonpost.pm"]["log"] == "Tiled" and found["lemonde.ltd"]["issuer"] == "Test CA"
     assert col.stats["entries"] == 5
+    hits = [e["text"] for e in activity.recent() if e["kind"] == "hit"]
+    assert any(t.startswith("www.fox-news.top looks like foxnews.com") for t in hits)
+    assert sorted((v["name"], v["read"], v["next"], v["size"]) for v in col.logs.values()) == [
+        ("Classic", 2, 2, 2), ("Tiled", 3, 3, 3)]
     json.dumps(store.candidates(db))  # rows are plain JSON for the CLI and, later, the app
