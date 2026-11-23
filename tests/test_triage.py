@@ -73,7 +73,15 @@ def test_triage_end_to_end(tmp_path, monkeypatch):
         hit = dns_answers.get((req.query["name"], req.query["type"]))
         return web.json_response({"Status": 0, "Answer": [{"type": hit[0], "data": hit[1]}] if hit else []})
 
+    rdap_calls = []
+
+    async def bootstrap(req):  # IANA's list: .ltd is served by our fake registry
+        return web.json_response({"services": [[["ltd"], [str(req.url.with_path("/registry/"))]]]})
+
     async def rdap(req):
+        rdap_calls.append(req.path)
+        if len(rdap_calls) == 1:  # the registry rate-limits the first lookup
+            return web.Response(status=429, headers={"Retry-After": "0"})
         return web.json_response({"events": [{"eventAction": "registration", "eventDate": "2024-06-01T00:00:00Z"}]})
 
     async def site(req):
@@ -89,6 +97,8 @@ def test_triage_end_to_end(tmp_path, monkeypatch):
     app = web.Application()
     app.router.add_get("/dns", doh)
     app.router.add_get("/rdap/{domain}", rdap)
+    app.router.add_get("/registry/domain/{domain}", rdap)
+    app.router.add_get("/bootstrap.json", bootstrap)
     app.router.add_get("/site/{domain}/", site)
     app.router.add_get("/favicon.ico", icon)
 
@@ -100,12 +110,15 @@ def test_triage_end_to_end(tmp_path, monkeypatch):
         async with TestServer(app) as server:
             monkeypatch.setattr(enrich, "DOH", str(server.make_url("/dns")))
             monkeypatch.setattr(enrich, "RDAP", str(server.make_url("/rdap/")))
+            monkeypatch.setattr(enrich, "BOOTSTRAP", str(server.make_url("/bootstrap.json")))
+            monkeypatch.setattr(enrich, "_bootstrap", None)
             monkeypatch.setattr(triage, "page_url", lambda d: str(server.make_url(f"/site/{d.removeprefix('www.')}/")))
             await triage.Triage(db, direct=True).run(once=True)
 
     asyncio.run(run())
     [row] = store.candidates(db)
     assert row["stage"] == "analyst" and row["total"] == 83, row["triage_evidence"]
+    assert rdap_calls == ["/registry/domain/lemonde.ltd"] * 2  # straight to the registry, retried once after 429
     assert row["details"]["asn"] == "AS64500 EXAMPLE-NET" and row["details"]["registered"] == "2024-06-01"
     assert store.pending(db, 10) == []
     assert store.set_verdict(db, "lemonde.ltd", "confirmed")

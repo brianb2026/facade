@@ -30,6 +30,7 @@ class Target:
     kind: str          # "news" or "gov"
     label: str         # the name as it appears in its domain: "spiegel", "washingtonpost"
     owned: frozenset   # registrable domains it owns
+    common: bool = False  # the name is an ordinary word (Focus, Forward, Le Point): loose matches are only evidence
 
 
 def load_watchlist(data: Path = DATA) -> list[Target]:
@@ -38,7 +39,8 @@ def load_watchlist(data: Path = DATA) -> list[Target]:
         for row in csv.DictReader(f):
             domains = frozenset(_registrable(d) for d in row["domains"].split())
             labels = row["labels"].split() or sorted({_extract(d).domain for d in row["domains"].split()})
-            targets += [Target(row["outlet"], "news", lab, domains) for lab in labels]
+            common = row.get("common", "").strip().lower() == "yes"
+            targets += [Target(row["outlet"], "news", lab, domains, common) for lab in labels]
     with open(data / "dotgov-federal.csv", newline="", encoding="utf-8") as f:
         for row in csv.DictReader(f):
             d = row["Domain name"].strip().lower()
@@ -128,37 +130,43 @@ class Screen:
         skeleton = flat.translate(_CONFUSABLES)
         hits: dict[str, tuple[int, str, Target]] = {}  # best hit per target label
 
-        def hit(lab: str, points: int, why: str, gov_points: int | None = None) -> None:
+        def hit(lab: str, points: int, why: str, gov_points: int | None = None, common_points: int | None = None) -> None:
             for t in self.by_label.get(lab, []):
-                p = gov_points if gov_points is not None and t.kind == "gov" else points
+                p = (gov_points if gov_points is not None and t.kind == "gov"
+                     else common_points if common_points is not None and t.common else points)
                 if p > hits.get(lab, (0,))[0]:
                     hits[lab] = (p, why, t)
 
         # Many agency names are plain words (example.gov, energy.gov), so the bare name elsewhere stays below the bar.
+        # Two-letter names (fr.de, dw.com) turn up by chance on every TLD, so an exact match is only evidence.
         if flat in self.by_label:
             same = label == self.by_label[flat][0].label
-            hit(flat, 30 if same else 28,
+            hit(flat, 12 if len(flat) <= 2 else 30 if same else 28,
                 "same name on a different domain" if same else "same name with different hyphens", gov_points=12)
         # Digit swaps in short names (le0.cc) are mostly chance; Unicode lookalikes are always deliberate.
         if skeleton != flat and (not label.isascii() or len(skeleton) >= 6):
             hit(skeleton, 30, "same name spelled with lookalike characters")
-        if "gov" in flat:
-            for rest in {flat.replace("gov", "", 1), skeleton.replace("gov", "", 1)}:
-                hit(rest, 0, "agency name with “gov” added", gov_points=25)
+        # Agency then "gov" (irs-gov, fbigov-portal) imitates; "gov" then a word (govcapital) is gov-tech naming.
+        for word in {flat, skeleton}:
+            i = word.find("gov")
+            if i > 0:
+                hit(word[:i], 0, "agency name with “gov” added", gov_points=25)
+            elif i == 0 and word[3:]:
+                hit(word[3:], 0, "“gov” followed by an agency name", gov_points=12)
         # Outlet name as whole hyphen-separated words (pravda-ua, nytimes-today), not inside a word (eaglepoint).
         tokens = label.split("-")
         for i in range(len(tokens)):
             for j in range(i + 1, len(tokens) + 1):
                 joined = "".join(tokens[i:j])
                 if joined != flat and joined in self.contain_labels:
-                    hit(joined, 18, "name plus extra words")
+                    hit(joined, 18, "name plus extra words", common_points=12)  # focus-studio, movingforward
         near = set().union(*(self.typo_index.get(d, ()) for d in _deletions(skeleton)))
         for lab in near:
             if lab in (flat, skeleton):
                 continue
             d = osa_distance(skeleton, lab)
             if d == 1:
-                hit(lab, 22, "one-character typo", gov_points=12)
+                hit(lab, 22, "one-character typo", gov_points=12, common_points=12)
             elif d == 2 and len(lab) >= 8:
                 hit(lab, 12, "two-character typo")  # evidence only: alone it was mostly chance in live data
         # The real domain inside a subdomain: lemonde.fr.news-today.com, irs.gov.refund-check.com

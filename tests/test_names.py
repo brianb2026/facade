@@ -33,6 +33,10 @@ def test_normalize_decodes_punycode():
     ("lemonde.fr.news-today.com", "Le Monde", "real domain used as a subdomain of an unrelated domain"),
     ("www.irs.gov.refund-check.com", "Department of the Treasury", "real domain used as a subdomain of an unrelated domain"),
     ("irs-gov.com", "Department of the Treasury", "agency name with “gov” added"),
+    ("irsgov-refund.com", "Department of the Treasury", "agency name with “gov” added"),
+    # common-word outlets still pass on an exact copy, the Doppelganger pattern (forward.pw, spiegel.agency)
+    ("forward.pw", "The Forward", "same name on a different domain"),
+    ("spiegel.agency", "Der Spiegel", "same name on a different domain"),
 ])
 def test_flags_impersonations(screen, name, imitates, why):
     r = screen.check(name)
@@ -47,6 +51,10 @@ def test_flags_impersonations(screen, name, imitates, why):
     # chance two-letter typos, digit swaps in short names
     "example.com", "notify.sscscaffolding.com", "weather.skupien.it", "eaglepointresort.com",
     "movingforwardpropertysolutions.com", "forward.promomed.ru", "holistico.info", "marane.de", "www.le0.cc",
+    # second live round: common-word outlets with extra words, two-letter names, words one letter from a name,
+    # and gov-tech names that start with "gov"
+    "focus-studienteilnehmer.de", "fast-forward-sales.com", "spiegel-der-gesundheit.at", "www.developpeur.fr.nf",
+    "s01vl9919311.fr.net", "bonline.nl", "online.yt", "govcapital.com", "govrec.app", "gov-go.com",
 ])
 def test_leaves_alone(screen, name):
     assert screen.check(name)["score"] < PASS_SCORE

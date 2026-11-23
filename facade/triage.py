@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 import aiohttp
 
@@ -84,9 +85,13 @@ def page_url(domain: str) -> str:
 class Triage:
     def __init__(self, db, direct: bool = False, proxy: str = ""):
         self.db, self.direct = db, direct
-        self.proxy = proxy or pages.env_proxy()  # suspect pages go through this; DNS, RDAP and real outlets don't
+        self.saved_proxy = proxy  # set in the dashboard; otherwise HTTPS_PROXY, otherwise WARP when it runs
+        self.refresh_proxy()
         self.refs: dict[str, tuple[list[str], pages.Page]] = {}  # real domain -> (name servers, home page)
         self.state = "stopped"
+
+    def refresh_proxy(self) -> None:
+        self.proxy, self.proxy_source = pages.pick_proxy(self.saved_proxy)
 
     @property
     def fetching(self) -> bool:
@@ -94,6 +99,7 @@ class Triage:
 
     @staticmethod
     def session() -> aiohttp.ClientSession:
+        """For DNS, RDAP and the real outlets, which are fetched directly. Suspect pages use pages.suspect_session."""
         # rdap.org answers 403 to aiohttp's default User-Agent; page fetches send a browser's own.
         return aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), headers={"User-Agent": "facade-triage"})
 
@@ -104,7 +110,7 @@ class Triage:
             self.refs[real] = (ns, await pages.fetch(session, page_url(real)))  # redirects to www. where needed
         return self.refs[real]
 
-    async def one(self, session, cand: dict) -> None:
+    async def one(self, session, suspect, cand: dict) -> None:
         reg, name = cand["registrable"], cand["name"].removeprefix("*.")
         say = lambda text: activity.add("triage", f"{reg}: {text}")  # noqa: E731
         say("looking up DNS, name servers, hosting network and registration")
@@ -115,13 +121,13 @@ class Triage:
         real_ns, ref = await self.reference(session, cand["evidence"][0]["real"])
         direct = social = None
         if self.fetching and info["ips"]:
-            how = "through the proxy" if self.proxy else "directly from this machine"
-            direct = await pages.fetch(session, page_url(name), proxy=self.proxy)
+            how = f"through {self.proxy_source}" if self.proxy else "directly from this machine"
+            direct = await pages.fetch(suspect, page_url(name))
             say(f"fetched {how}: {_describe(direct)}")
-            social = await pages.fetch(session, page_url(name), referer=pages.SOCIAL_REFERER, proxy=self.proxy)
+            social = await pages.fetch(suspect, page_url(name), referer=pages.SOCIAL_REFERER)
             say(f"fetched again as a visitor from Facebook: {_describe(social)}")
         elif info["ips"]:
-            say("page not fetched: no proxy set (it waits until you set one)")
+            say("page not fetched: no proxy (it waits until there is one)")
         stage, total, ev = score(cand, info, real_ns, self.fetching, direct, social, ref)
         page = social or direct
         details = {**info, "final_url": page.final_url if page else None, "chain": page.chain if page else [],
@@ -134,37 +140,48 @@ class Triage:
     async def check_now(self, registrable: str) -> None:
         """Triage one candidate right away (the dashboard's Re-check button)."""
         [cand] = store.candidates(self.db, registrable=registrable, limit=1)
-        async with self.session() as session:
-            await self.one(session, cand)
+        self.refresh_proxy()
+        async with self.session() as session, pages.suspect_session(self.proxy) as suspect:
+            await self.one(session, suspect, cand)
 
-    async def run(self, once: bool = False, limit: int = 200, workers: int = 8) -> None:
+    async def run(self, once: bool = False, limit: int = 200, workers: int = 32) -> None:
+        """Works through the queue and stops when every candidate has been checked."""
         sem = asyncio.Semaphore(workers)
+        self.state = "starting"
         try:
             await self._loop(sem, once, limit)
         finally:
-            self.state = "stopped"
+            if not self.state.startswith("finished"):
+                self.state = "stopped"
 
     async def _loop(self, sem, once: bool, limit: int) -> None:
+        tried: set[str] = set()  # a candidate that failed this run stays untriaged; don't loop on it
         async with self.session() as session:
             while True:
-                rows = store.pending(self.db, limit, fetching=self.fetching)
-                if rows:
-                    self.state = f"checking {len(rows)} candidates"
-                    activity.add("triage", f"checking {len(rows)} candidates")
+                self.refresh_proxy()  # pick up WARP or a new proxy between passes
+                rows = [r for r in store.pending(self.db, limit + len(tried), fetching=self.fetching)
+                        if r["registrable"] not in tried][:limit]
+                if not rows:
+                    self.state = f"finished {time.strftime('%H:%M')}: every candidate checked"
+                    activity.add("triage", "every candidate checked; triage stopped (press Start for new ones)")
+                    return
+                self.state = f"checking {len(rows)} candidate{'s' if len(rows) != 1 else ''}"
+                activity.add("triage", f"checking {len(rows)} candidate{'s' if len(rows) != 1 else ''}"
+                             + (f", pages through {self.proxy_source}" if self.proxy else ""))
+                tried.update(r["registrable"] for r in rows)
 
-                async def guarded(c):
+                async def guarded(c, suspect):
                     async with sem:
                         try:
-                            await self.one(session, c)
+                            await self.one(session, suspect, c)
                         except Exception as e:  # one bad candidate must not stop the queue; it is retried later
                             log.warning("%s: %s", c["registrable"], e)
                             activity.add("error", f"{c['registrable']}: triage failed ({type(e).__name__}: {e})"[:200])
 
-                await asyncio.gather(*(guarded(c) for c in rows))
+                async with pages.suspect_session(self.proxy) as suspect:
+                    await asyncio.gather(*(guarded(c, suspect) for c in rows))
                 if once:
                     return
-                self.state = "idle: queue empty, looking again every 60 s"
-                await asyncio.sleep(60)
 
 
 def _describe(p: pages.Page) -> str:

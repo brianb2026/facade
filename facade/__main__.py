@@ -67,8 +67,10 @@ def main(argv=None) -> int:
         db = store.connect(a.db)
         t = Triage(db, direct=a.direct, proxy=store.get_setting(db, "proxy"))  # the dashboard's proxy, else HTTPS_PROXY
         if not t.fetching:
-            logging.warning("No proxy set: suspect pages will not be fetched (stage waiting-for-proxy). Set one in the "
-                            "dashboard or HTTPS_PROXY, or pass --direct to fetch from this machine's own address.")
+            logging.warning("No proxy: suspect pages will not be fetched (stage waiting-for-proxy). Turn on Cloudflare "
+                            "WARP in proxy mode, set one in the dashboard or HTTPS_PROXY, or pass --direct.")
+        elif t.proxy:
+            logging.info("Suspect pages go through %s", t.proxy_source)
         try:
             asyncio.run(t.run(once=a.once, limit=a.limit))
         except KeyboardInterrupt:

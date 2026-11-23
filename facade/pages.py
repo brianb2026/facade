@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import hashlib
 import re
+import socket
 import urllib.request
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from urllib.parse import urljoin
 
+import aiohttp
 import tldextract
+from aiohttp_socks import ProxyConnector
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 SOCIAL_REFERER = "https://www.facebook.com/"
@@ -19,6 +22,8 @@ _extract = tldextract.TLDExtract(suffix_list_urls=())
 
 
 TRACE = "https://www.cloudflare.com/cdn-cgi/trace"  # answers with the address a request came from
+WARP_PORT = 40000  # Cloudflare WARP's local SOCKS5 proxy in proxy mode (its default port)
+WARP = f"socks5://127.0.0.1:{WARP_PORT}"
 
 
 def env_proxy() -> str:
@@ -27,8 +32,33 @@ def env_proxy() -> str:
     return p.get("https") or p.get("http") or ""
 
 
-async def outside_address(session, proxy: str | None = None) -> str:
-    async with session.get(TRACE, proxy=proxy or None) as resp:
+def warp_running() -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", WARP_PORT), timeout=0.3):
+            return True
+    except OSError:
+        return False
+
+
+def pick_proxy(saved: str = "") -> tuple[str, str]:
+    """(proxy URL, where it came from): the dashboard's setting, else HTTPS_PROXY, else WARP if it is running."""
+    if saved:
+        return saved, "dashboard"
+    if env := env_proxy():
+        return env, "HTTPS_PROXY"
+    if warp_running():
+        return WARP, "Cloudflare WARP, found automatically"
+    return "", ""
+
+
+def suspect_session(proxy: str, timeout: int = 30) -> aiohttp.ClientSession:
+    """A session for suspect sites. With a proxy, every request and its DNS lookup (rdns) go through it."""
+    connector = ProxyConnector.from_url(proxy, rdns=True) if proxy else None
+    return aiohttp.ClientSession(connector=connector, timeout=aiohttp.ClientTimeout(total=timeout))
+
+
+async def outside_address(session) -> str:
+    async with session.get(TRACE) as resp:
         resp.raise_for_status()
         text = await resp.text()
     return next((ln[3:] for ln in text.splitlines() if ln.startswith("ip=")), "")
@@ -38,7 +68,8 @@ async def check_proxy(session, proxy: str) -> dict:
     """Your own outside address and the one sites see through the proxy; they must differ."""
     own = await outside_address(session)
     try:
-        seen = await outside_address(session, proxy)
+        async with suspect_session(proxy, timeout=20) as via:
+            seen = await outside_address(via)
     except Exception as e:
         return {"ok": False, "own": own, "message": f"The proxy did not work: {type(e).__name__}: {e}"[:200]}
     ok = bool(seen) and seen != own
@@ -112,20 +143,20 @@ def parse(page: Page, html: str) -> Page:
     return page
 
 
-async def fetch(session, url: str, referer: str | None = None, proxy: str | None = None) -> Page:
+async def fetch(session, url: str, referer: str | None = None) -> Page:
     page = Page(url)
     headers = {"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9,de;q=0.8,fr;q=0.7"}
     if referer:
         headers["Referer"] = referer
     try:
-        async with session.get(url, headers=headers, max_redirects=10, proxy=proxy or None) as resp:
+        async with session.get(url, headers=headers, max_redirects=10) as resp:
             page.status = resp.status
             page.chain = [str(h.url) for h in resp.history] + [str(resp.url)]
             page.final_url = str(resp.url)
             raw = await resp.content.read(MAX_BYTES)
             parse(page, raw.decode(resp.charset or "utf-8", errors="replace"))
         icon_url = urljoin(page.final_url, page.icon_href or "/favicon.ico")
-        async with session.get(icon_url, headers=headers, proxy=proxy or None) as resp:
+        async with session.get(icon_url, headers=headers) as resp:
             if resp.status == 200:
                 page.icon = hashlib.sha256(await resp.content.read(MAX_BYTES)).hexdigest()[:16]
     except Exception as e:  # unreachable sites are common; record why and move on

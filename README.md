@@ -17,7 +17,7 @@ From the dashboard you can:
 - browse candidates by stage; the details pane explains the stage, lists every evidence line, the certificate, infrastructure and page, other candidates on the same address or name servers, and safe lookup links (crt.sh, urlscan, VirusTotal, RDAP); re-check a candidate on demand, copy it defanged, and set a verdict with a note;
 - run the backtest, screen names by hand and read the log.
 
-`waiting-for-proxy` never finishes on its own: set a proxy (or allow direct fetching) and those candidates are checked on triage's next pass. Social media watching (Bluesky, Telegram) is phase 4 and not built yet. It only answers on this machine (127.0.0.1) and refuses requests from other websites. `uv run python -m facade app --db other.db --port 8081` uses another database or port.
+Triage stops by itself once every candidate is checked; press Start again for new ones. `waiting-for-proxy` never finishes on its own: give it a proxy (below) and those candidates are checked on the next run. Social media watching (Bluesky, Telegram) is phase 4 and not built yet. It only answers on this machine (127.0.0.1) and refuses requests from other websites. `uv run python -m facade app --db other.db --port 8081` uses another database or port.
 
 ### Command line
 
@@ -30,21 +30,36 @@ uv run python -m facade backtest --background domains.txt         # also count f
 uv run python -m facade collect                                   # runs until Ctrl+C; resumes where it stopped
 uv run python -m facade collect --logs Willow Nimbus              # only some logs
 uv run python -m facade candidates --min 20 --limit 20            # newest candidates as JSON lines
-HTTPS_PROXY=http://127.0.0.1:8888 uv run python -m facade triage  # runs until Ctrl+C; --once for one pass
+uv run python -m facade triage                                    # stops when every candidate is checked
 uv run python -m facade candidates --stage analyst                # what needs your review
 uv run python -m facade label lemonde.ltd confirmed --note "cloned homepage, fake article"
 uv run python -m facade precision                                 # stage counts and precision on your labels
 ```
 
+### Proxy: Cloudflare WARP
+
+Suspect pages are fetched only through a proxy, so the people running a fake site never see your own address. FACADE uses, in order: the proxy entered in the dashboard, `HTTPS_PROXY`, or [Cloudflare WARP](https://one.one.one.one/) in proxy mode, which it finds by itself on `127.0.0.1:40000`. WARP was chosen over Tor because sites behind Cloudflare let it through and it is one fast hop; Tor exits are often blocked and slow.
+
+One-time WARP setup (the installer asks for your Mac password; `registration new` asks you to accept Cloudflare's terms):
+
+```bash
+brew install --cask cloudflare-warp
+warp-cli registration new
+warp-cli mode proxy
+warp-cli connect
+```
+
+Then use **Check it hides my address** in the dashboard. In proxy mode only programs that use the proxy go through WARP; the rest of your Mac is unchanged. SOCKS5 and HTTP proxies both work. To try the proxy path without WARP, `python tests/socks5.py 40000` runs a throwaway SOCKS5 server on WARP's port; the dashboard picks it up, and its check correctly reports that it does not hide your address (it runs on your own Mac). Don't triage through it.
+
 ### Triage
 
-Suspect pages are fetched only through the HTTP proxy in `HTTPS_PROXY` (a VPN's or a server's), so the people running a fake site never see your own address. Without one, candidates wait in `waiting-for-proxy`; `--direct` overrides this on purpose. DNS, RDAP and the real outlets' pages are always fetched directly. Pages are read as HTML only: no JavaScript runs, so redirects done in JavaScript are not followed.
+Without a proxy, candidates wait in `waiting-for-proxy`; `--direct` fetches from your own address on purpose. It checks 32 candidates at a time; registration lookups go straight to each registry's RDAP server (from IANA's bootstrap list), at most 4 at a time per server, with one retry after a 429. DNS, RDAP and the real outlets' pages are always fetched directly. Pages are read as HTML only: no JavaScript runs, so redirects done in JavaScript are not followed.
 
 | Stage | Meaning | Checked again |
 |---|---|---|
 | no-dns | Does not resolve yet | after 6 hours |
 | owned | Same name servers as the real outlet | |
-| waiting-for-proxy | Resolves; page not fetched because no proxy is set | after 6 hours |
+| waiting-for-proxy | Resolves; page not fetched because there is no proxy | on the first run with a proxy |
 | fetch-failed | Page could not be loaded | after 6 hours |
 | parked | For-sale or empty page | |
 | compared | Compared with the real outlet; total under 60 | |
@@ -54,7 +69,11 @@ The total adds the name score (up to 30), registration shortly before the certif
 
 Phase 2 is done when at least half of what reaches `analyst` is a real impersonation over a week you label. That needs a proxy and a week of review.
 
-The collector starts each log at its current end, keeps its place per log in `facade.db`, and backs off when a log rate-limits it. A 3-minute run on 23 Nov 2026 read 37 logs at about 2,500–3,500 certificates a second and stored 6 candidates, roughly 3,000 a day. Following every log uses a lot of bandwidth; since each certificate is in at least two logs from different operators, `--logs` can trim that.
+### Collector throughput
+
+The collector starts each log at its current end and keeps its place per log in `facade.db`. Parsing certificates and screening names runs in worker processes (one per spare core, up to 8); the main process only downloads and saves. While a log is behind it downloads several batches at once, one more each round, up to 16; a 429 halves that and FACADE waits as long as the log's `Retry-After` asks.
+
+Measured on 23 Nov 2026 (10-core Mac, 37 logs, catching up on a 30-minute backlog): **16,200–16,900 certificates a second** with one process at ~95% CPU before, **42,800–47,600** after, on about 3 cores. At the head of the logs the rate is simply how fast certificates are issued, about 2,500–3,500 a second. Geomys's logs still answer 429 to single requests while catching up; every certificate is also in another log. Following every log uses a lot of bandwidth; `--logs` can trim that.
 
 ## How the name screen scores
 
@@ -71,12 +90,15 @@ Each rule that fires is a line of evidence. The score is the strongest line; 15 
 | 18 | Outlet name as whole hyphenated words (5+ letters) | pravda-ua.com |
 | 12 | Two-character typo (names of 8+ letters): evidence only | |
 | 12 | Agency name alone on another domain or as a typo: evidence only, since many are plain words (energy.gov) | |
+| 12 | “gov” followed by an agency name: evidence only, since it is common gov-tech naming | govcapital.com |
+| 12 | Two-letter outlet names (fr, dw, nv, zn) on another domain: evidence only | fr.net |
+| 12 | Outlets marked `common` (Focus, Forward, Le Point…): name plus words or a typo is evidence only; an exact copy still scores 30 | focus-studio.de |
 
-Domains the outlet or agency owns score 0. The rules were tightened after a live run, where plain-word agency names and outlet names inside other words caused most false alarms; those examples are now tests.
+Domains the outlet or agency owns score 0. The rules were tightened after two live runs, where plain-word agency names, outlet names that are ordinary words, two-letter names and gov-tech names caused most false alarms; those examples are now tests. On the 94 distinct names the live runs flagged, the second round cut what passes from 94 to 34, with backtest recall unchanged at 12/12.
 
 ## Data
 
-- `data/watchlist.csv`: 83 news outlets in Germany, France, the US and Ukraine. `labels` overrides the name taken from the domain (abcnews.go.com → abcnews).
+- `data/watchlist.csv`: 83 news outlets in Germany, France, the US and Ukraine. `labels` overrides the name taken from the domain (abcnews.go.com → abcnews). `common` marks outlets whose name is an ordinary word, or one letter from one (t-online / online).
 - `data/dotgov-federal.csv`: CISA's list of federal .gov domains ([cisagov/dotgov-data](https://github.com/cisagov/dotgov-data)).
 - `data/ground_truth.csv`: the 32 domains in the DOJ's 4 September 2024 Doppelganger seizure, as tabled by [CircleID](https://circleid.com/posts/a-dns-investigation-of-the-32-doppelganger-websites-seized-by-the-u.s-government) (list credited to The Hacker News). Not yet checked against the [affidavit](https://www.justice.gov/d9/2024-09/doppelganger_affidavit_9.4.24.pdf). `imitates_domain` is blank for sites with their own brand.
 - `data/crtsh_first_seen.json`: each ground-truth domain's earliest CT log entry from crt.sh, cached so the backtest reruns offline.

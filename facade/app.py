@@ -84,9 +84,11 @@ class Dashboard:
 
     def set_proxy(self, url: str) -> None:
         store.set_setting(self.db, "proxy", url)
-        self.triage.proxy = url or pages.env_proxy()
-        activity.add("triage", f"proxy {'set to ' + _hide_login(url) if url else 'cleared'}"
-                     + ("; candidates waiting for a proxy will be checked on the next pass" if self.triage.proxy else ""))
+        self.triage.saved_proxy = url
+        self.triage.refresh_proxy()
+        activity.add("triage", (f"proxy set to {_hide_login(url)}" if url else "proxy cleared")
+                     + (f"; using {self.triage.proxy_source}" if not url and self.triage.proxy else "")
+                     + ("; candidates waiting for a proxy are checked on the next pass" if self.triage.proxy else ""))
 
     def status(self) -> dict:
         now, (then, before) = time.monotonic(), self.last
@@ -94,6 +96,7 @@ class Dashboard:
             self.rates = {k: round((v - before[k]) / (now - then)) for k, v in self.collector.stats.items()}
             self.last = (now, dict(self.collector.stats))
         saved = store.get_setting(self.db, "proxy")
+        self.triage.refresh_proxy()  # notices WARP being switched on or off
         logs = sorted(({**v, "behind": max(v["size"] - v["next"], 0)} for v in self.collector.logs.values()),
                       key=lambda v: v["name"])
         return {
@@ -101,9 +104,8 @@ class Dashboard:
                           "stats": self.collector.stats, "rates": self.rates, "logs": logs,
                           "recent_names": list(self.collector.recent_names)},
             "triage": {"running": self.running("triage"), "error": self.errors.get("triage"),
-                       "direct": self.triage.direct, "state": self.triage.state if self.running("triage") else "stopped"},
-            "proxy": {"url": _hide_login(self.triage.proxy), "saved": saved,
-                      "source": "dashboard" if saved else ("environment" if self.triage.proxy else "")},
+                       "direct": self.triage.direct, "state": self.triage.state},
+            "proxy": {"url": _hide_login(self.triage.proxy), "saved": saved, "source": self.triage.proxy_source},
             "precision": store.precision(self.db),
             "activity": activity.recent(150),
             "log": list(self.log.lines)[-80:],
@@ -163,8 +165,8 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
 
     async def set_proxy(req):
         url = str((await req.json()).get("url", "")).strip()
-        if url and not re.match(r"^https?://[^\s/]+(:\d+)?/?$", url):
-            raise web.HTTPBadRequest(text="Use an HTTP proxy address like http://127.0.0.1:8888 "
+        if url and not re.match(r"^(https?|socks5|socks4)://[^\s/]+(:\d+)?/?$", url):
+            raise web.HTTPBadRequest(text="Use a proxy address like socks5://127.0.0.1:40000, http://127.0.0.1:8888 "
                                           "or http://user:password@proxy.example:3128")
         d.set_proxy(url)
         return web.json_response(d.status())

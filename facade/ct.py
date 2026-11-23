@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import struct
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -139,18 +140,22 @@ async def tree_size(session, log: Log) -> int:
         return (await resp.json(content_type=None))["tree_size"]
 
 
-async def fetch(session, log: Log, start: int, size: int) -> tuple[int, list[Entry | None]]:
-    """Entries from index start onward (one tile or one get-entries batch). Returns (next index, entries)."""
+async def fetch_raw(session, log: Log, start: int, size: int, batch: int = TILE) -> tuple[bytes, int]:
+    """Downloads the entries from index start onward: one tile, or one get-entries batch of up to `batch`.
+    Returns (raw body, entries to skip at its start). Parsing is left to parse_raw, which may run elsewhere."""
     if log.tiled:
         index = start // TILE
         width = min(TILE, size - index * TILE)
         async with session.get(log.url + tile_path(index, width)) as resp:
             resp.raise_for_status()
-            entries = parse_tile(await resp.read())
-        skip = start - index * TILE
-        return index * TILE + len(entries), entries[skip:]
-    end = min(start + 255, size - 1)  # most logs cap a batch at 256 or fewer and say so by returning less
+            return await resp.read(), start - index * TILE
+    end = min(start + batch - 1, size - 1)  # logs that cap a batch lower just return fewer
     async with session.get(log.url + "ct/v1/get-entries", params={"start": start, "end": end}) as resp:
         resp.raise_for_status()
-        items = (await resp.json(content_type=None))["entries"]
-    return start + len(items), [parse_rfc6962(i) for i in items]
+        return await resp.read(), 0
+
+
+def parse_raw(tiled: bool, body: bytes, skip: int = 0) -> list[Entry | None]:
+    if tiled:
+        return parse_tile(body)[skip:]
+    return [parse_rfc6962(i) for i in json.loads(body)["entries"]]

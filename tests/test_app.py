@@ -2,7 +2,7 @@ import asyncio
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from facade import app as facade_app, store
+from facade import app as facade_app, pages, store
 from facade.collector import Collector
 
 CAND = {"registrable": "lemonde.ltd", "domain": "www.lemonde.ltd", "score": 30,
@@ -19,6 +19,7 @@ def run(tmp_path, monkeypatch, check):
     async def fake_run(self, only=None):  # no network in tests
         await asyncio.sleep(3600)
     monkeypatch.setattr(Collector, "run", fake_run)
+    monkeypatch.setattr(pages, "warp_running", lambda: False)  # same result whether or not WARP runs here
 
     async def go():
         async with TestClient(TestServer(facade_app.make_app(db_path))) as client:
@@ -63,7 +64,7 @@ def test_proxy_recheck_related_and_activity(tmp_path, monkeypatch):
     async def check(c):
         s = await (await c.get("/api/status")).json()
         assert s["proxy"] == {"url": "", "saved": "", "source": ""}
-        assert (await c.post("/api/proxy", json={"url": "socks5://x:1"}, headers=POST)).status == 400
+        assert (await c.post("/api/proxy", json={"url": "ftp://x:1"}, headers=POST)).status == 400
         s = await (await c.post("/api/proxy", json={"url": "http://me:secret@127.0.0.1:8888"}, headers=POST)).json()
         assert s["proxy"]["url"] == "http://127.0.0.1:8888" and s["proxy"]["source"] == "dashboard"  # login hidden
         assert any("proxy set to http://127.0.0.1:8888" in e["text"] for e in s["activity"])
@@ -74,6 +75,36 @@ def test_proxy_recheck_related_and_activity(tmp_path, monkeypatch):
         assert checked == ["lemonde.ltd"]
         assert await (await c.get("/api/related", params={"domain": "lemonde.ltd"})).json() == []
     run(tmp_path, monkeypatch, check)
+
+
+def test_proxy_order(monkeypatch):
+    for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(pages, "warp_running", lambda: False)
+    assert pages.pick_proxy("") == ("", "")
+    monkeypatch.setattr(pages, "warp_running", lambda: True)
+    assert pages.pick_proxy("") == ("socks5://127.0.0.1:40000", "Cloudflare WARP, found automatically")
+    monkeypatch.setenv("HTTPS_PROXY", "http://env:3128")
+    assert pages.pick_proxy("") == ("http://env:3128", "HTTPS_PROXY")
+    assert pages.pick_proxy("socks5://mine:1080") == ("socks5://mine:1080", "dashboard")
+
+
+def test_triage_stops_when_queue_is_done(tmp_path, monkeypatch):
+    db = store.connect(tmp_path / "t.db")
+    store.add_candidate(db, CAND, "CA", "log", "2026-11-23T10:00:00+00:00")
+    store.add_candidate(db, {**CAND, "registrable": "broken.top", "domain": "broken.top"}, "CA", "log", "2026-11-23T10:00:00+00:00")
+    seen = []
+
+    async def fake_one(self, session, suspect, cand):
+        seen.append(cand["registrable"])
+        if cand["registrable"] == "broken.top":
+            raise RuntimeError("boom")  # stays untriaged: must not make triage loop forever
+        store.save_triage(self.db, cand["registrable"], "compared", 30, [], {})
+    monkeypatch.setattr(facade_app.Triage, "one", fake_one)
+    monkeypatch.setattr(pages, "warp_running", lambda: False)
+    t = facade_app.Triage(db)
+    asyncio.run(asyncio.wait_for(t.run(), 5))
+    assert sorted(seen) == ["broken.top", "lemonde.ltd"] and t.state.startswith("finished")
 
 
 def test_related_and_waiting_for_proxy_retry(tmp_path):

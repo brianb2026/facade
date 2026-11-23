@@ -49,6 +49,50 @@ def rfc6962_item(der: bytes, precert: bool = False) -> dict:
     return {"leaf_input": base64.b64encode(leaf).decode(), "extra_data": base64.b64encode(extra).decode()}
 
 
+def test_window_grows_while_behind_and_halves_on_429(tmp_path):
+    leaf = tile_leaf(cert("example.org"))
+    full, refused = leaf * 256, []
+    size = 256 * 40 + 10
+
+    async def checkpoint(_):
+        return web.Response(text=f"example.org/log\n{size}\nAAAA\n\n")
+
+    async def tile(req):
+        path = req.match_info["path"]
+        if path == "030" and not refused:  # one tile is refused once
+            refused.append(path)
+            return web.Response(status=429, headers={"Retry-After": "0"})
+        return web.Response(body=leaf * 10 if path.endswith(".p/10") else full)
+
+    app = web.Application()
+    app.router.add_get("/log/checkpoint", checkpoint)
+    app.router.add_get("/log/tile/data/{path:.+}", tile)
+
+    async def run():
+        async with TestServer(app) as server, aiohttp.ClientSession() as session:
+            db = store.connect(tmp_path / "t.db")
+            col = Collector(db, workers=0)
+            lg = ct.Log("Busy", str(server.make_url("/log/")), True)
+            store.set_position(db, lg.url, 0)
+            windows, saw_429 = [], False
+            for _ in range(50):
+                try:
+                    if not await col.step(session, lg):
+                        break
+                except aiohttp.ClientResponseError as e:
+                    saw_429 = e.status == 429
+                    windows.append(("429", col.logs[lg.url]["window"]))
+                    continue
+                windows.append(col.logs[lg.url]["window"])
+            return store.get_position(db, lg.url), windows, saw_429, col.stats["entries"]
+
+    pos, windows, saw_429, entries = asyncio.run(run())
+    assert pos == size and entries == size  # every entry read exactly once, nothing skipped after the refusal
+    assert saw_429 and windows[:4] == [2, 3, 4, 5]
+    i = next(i for i, w in enumerate(windows) if isinstance(w, tuple))
+    assert windows[i][1] == windows[i - 1] // 2  # halved on the 429
+
+
 def test_tile_path():
     assert ct.tile_path(5) == "tile/data/005"
     assert ct.tile_path(1000) == "tile/data/x001/000"

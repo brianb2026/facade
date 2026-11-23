@@ -102,7 +102,7 @@ pre { margin: 0; padding: 6px 8px; font: 11px/1.4 var(--mono); white-space: pre-
   </div>
   <div class="bar" style="padding-top:0">
     <b>Proxy</b>
-    <input class="proxy-input" id="proxy" placeholder="http://127.0.0.1:8888" aria-label="HTTP proxy address">
+    <input class="proxy-input" id="proxy" placeholder="automatic (Cloudflare WARP)" aria-label="HTTP proxy address">
     <button class="tb" id="proxy-save">Save</button>
     <button class="tb" id="proxy-check">Check it hides my address</button>
     <span id="proxy-text" class="dim"></span>
@@ -201,9 +201,9 @@ const $ = s => document.querySelector(s);
 const STAGES = ["analyst", "compared", "waiting-for-proxy", "no-dns", "fetch-failed", "parked", "owned"];
 const VERDICTS = ["new", "investigating", "confirmed", "false-positive"];
 const STAGE_HELP = {
-  untriaged: "Found in a certificate; triage hasn't looked at it yet. While triage runs it picks up new candidates every minute, or press Re-check now.",
+  untriaged: "Found in a certificate; triage hasn't looked at it yet. Start triage (it stops by itself when every candidate is checked), or press Re-check now.",
   "no-dns": "The name doesn't point anywhere yet (fake sites are often set up later). Checked again every 6 hours.",
-  "waiting-for-proxy": "DNS, hosting and registration are checked. The page itself is only fetched through a proxy, so it stays here until you set one in the Proxy box (or tick “fetch suspect pages directly”). It is not stuck and won't move on its own.",
+  "waiting-for-proxy": "DNS, hosting and registration are checked. The page itself is only fetched through a proxy, so it stays here until there is one: turn on Cloudflare WARP in proxy mode (found automatically), enter one in the Proxy box, or tick “fetch suspect pages directly”. Then start triage.",
   "fetch-failed": "The page could not be loaded. Tried again every 6 hours.",
   parked: "A for-sale, parked or empty page. Nothing to compare.",
   owned: "Same name servers as the real outlet, so it is most likely the outlet's own domain.",
@@ -250,12 +250,13 @@ async function refreshStatus() {
   $("#t-btn").textContent = t.running ? "Stop" : "Start";
   $("#t-btn").className = "tb " + (t.running ? "stop" : "primary");
   $("#direct").disabled = t.running;
-  const fetching = px.url ? "pages through the proxy" : t.direct ? "pages directly" : "no proxy: pages not fetched";
-  $("#t-text").textContent = t.error ? "stopped: " + t.error : t.running ? `${t.state} · ${fetching}` : "stopped";
+  const fetching = px.url ? `pages through ${px.source}` : t.direct ? "pages directly" : "no proxy: pages not fetched";
+  $("#t-text").textContent = t.error ? "stopped: " + t.error : t.running ? `${t.state} · ${fetching}` : t.state;
   $("#t-text").className = t.error ? "err" : "dim";
   if (document.activeElement !== $("#proxy") && !$("#proxy").dataset.edited) $("#proxy").value = px.saved;
   if (!$("#proxy-text").dataset.result)
-    $("#proxy-text").textContent = px.source === "environment" ? `using HTTPS_PROXY ${px.url}` : px.url ? "" : "not set: suspect pages are not fetched";
+    $("#proxy-text").textContent = !px.url ? "none found: turn on Cloudflare WARP in proxy mode, or enter one here"
+      : px.source === "dashboard" ? "" : `using ${px.source} (${px.url})`;
 
   $("#s-certs").textContent = c.rates.entries; $("#s-names").textContent = c.rates.names;
   $("#s-entries").textContent = c.stats.entries.toLocaleString(); $("#s-cands").textContent = c.stats.candidates.toLocaleString();
@@ -267,7 +268,7 @@ async function refreshStatus() {
   const waiting = p.stages["waiting-for-proxy"] || 0;
   $("#proxy-banner").hidden = !(waiting && !px.url && !t.direct);
   $("#proxy-banner").textContent = `${waiting} candidate${waiting > 1 ? "s are" : " is"} waiting for a proxy. That stage doesn't finish on its own: ` +
-    "set a proxy in the Proxy box above (or tick “fetch suspect pages directly”) and triage checks them on its next pass.";
+    "turn on Cloudflare WARP in proxy mode (FACADE finds it by itself), or enter a proxy above, then start triage.";
 
   renderLive(c);
   const sc = $("#log-scroll"), atEnd = sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4;
