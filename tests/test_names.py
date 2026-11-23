@@ -1,0 +1,65 @@
+import pytest
+
+from facade import backtest
+from facade.names import PASS_SCORE, Screen, normalize, osa_distance
+
+
+@pytest.fixture(scope="module")
+def screen():
+    return Screen()
+
+
+def test_osa_distance():
+    assert osa_distance("spiegel", "spiegel") == 0
+    assert osa_distance("spiegel", "spiege1") == 1
+    assert osa_distance("spiegel", "sipegel") == 1  # adjacent swap is one edit
+    assert osa_distance("spiegel", "spgl") == 3      # capped at limit + 1
+
+
+def test_normalize_decodes_punycode():
+    fake = "spіegel.de".encode("idna").decode()  # Cyrillic "і"
+    assert fake.startswith("xn--")
+    assert normalize(f"*.{fake.upper()}.") == "spіegel.de"
+
+
+@pytest.mark.parametrize("name, imitates, why", [
+    ("washingtonpost.pm", "The Washington Post", "same name on a different domain"),
+    ("fox-news.top", "Fox News", "same name with different hyphens"),
+    ("tonline.shop", "t-online", "same name with different hyphens"),
+    ("pravda-ua.com", "Ukrainska Pravda", "name plus extra words"),
+    ("washington-post-today.com", "The Washington Post", "name plus extra words"),
+    ("spіegel.ltd".encode("idna").decode(), "Der Spiegel", "same name spelled with lookalike characters"),
+    ("washingtonpots.com", "The Washington Post", "one-character typo"),
+    ("lemonde.fr.news-today.com", "Le Monde", "real domain used as a subdomain of an unrelated domain"),
+    ("www.irs.gov.refund-check.com", "Department of the Treasury", "real domain used as a subdomain of an unrelated domain"),
+    ("irs-gov.com", "Department of the Treasury", "agency name with “gov” added"),
+])
+def test_flags_impersonations(screen, name, imitates, why):
+    r = screen.check(name)
+    assert r["score"] >= PASS_SCORE
+    assert any(e["imitates"] == imitates and e["why"] == why for e in r["evidence"]), r
+
+
+@pytest.mark.parametrize("name", [
+    "spiegel.de", "www.spiegel.de", "abcnews.go.com", "irs.gov",  # owned by the target
+    "energy-news.com", "github.com", "localhost",                  # unrelated or not a public domain
+    # false alarms seen in the live stream: agency names that are plain words, outlet names inside other words,
+    # chance two-letter typos, digit swaps in short names
+    "example.com", "notify.sscscaffolding.com", "weather.skupien.it", "eaglepointresort.com",
+    "movingforwardpropertysolutions.com", "forward.promomed.ru", "holistico.info", "marane.de", "www.le0.cc",
+])
+def test_leaves_alone(screen, name):
+    assert screen.check(name)["score"] < PASS_SCORE
+
+
+def test_backtest_offline(tmp_path, screen, monkeypatch):
+    truth = tmp_path / "truth.csv"
+    truth.write_text("domain,imitates_domain,reported,source\n"
+                     "bild.work,bild.de,2024-09-04,t\n"
+                     "rrn.media,,2024-09-04,t\n"
+                     "rbk.media,rbc.ru,2024-09-04,t\n")
+    monkeypatch.setattr(backtest, "first_seen", lambda domains, offline: {"bild.work": "2024-06-06"})
+    s = backtest.run(truth, offline=True, screen=screen)["summary"]
+    assert (s["watched_impersonations"], s["flagged"], s["median_lead_days"]) == (1, 1, 90)
+    assert s["not_watched"] == ["rbk.media"]
+    assert s["original_brand_flagged"] == []
