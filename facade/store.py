@@ -34,6 +34,11 @@ CREATE TABLE IF NOT EXISTS verdicts (
     at          TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS campaigns (id TEXT PRIMARY KEY, created TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active');
+CREATE TABLE IF NOT EXISTS campaign_members (registrable TEXT PRIMARY KEY, campaign TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS campaign_events (at TEXT NOT NULL, campaign TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS campaign_edges (a TEXT NOT NULL, b TEXT NOT NULL, weight REAL NOT NULL,
+                                           shared TEXT NOT NULL, PRIMARY KEY (a, b));
 """
 RETRY = ("no-dns", "waiting-for-proxy", "fetch-failed")  # stages worth checking again later
 RETRY_AFTER = "-6 hours"
@@ -89,8 +94,10 @@ def candidates(db: sqlite3.Connection, min_score: int = 0, limit: int = 50, stag
     """Candidates newest first, with their triage result and verdict when they have one.
     min_score applies to the triage total once there is one, else to the name score."""
     rows = db.execute("""
-        SELECT c.*, t.stage, t.total, t.evidence AS triage_evidence, t.details, t.checked, v.verdict, v.note
+        SELECT c.*, t.stage, t.total, t.evidence AS triage_evidence, t.details, t.checked, v.verdict, v.note,
+               m.campaign
         FROM candidates c LEFT JOIN triage t USING (registrable) LEFT JOIN verdicts v USING (registrable)
+             LEFT JOIN campaign_members m USING (registrable)
         WHERE coalesce(t.total, c.score) >= ? AND (? IS NULL OR t.stage = ?) AND (? IS NULL OR c.registrable = ?)
         ORDER BY c.first_seen DESC LIMIT ?""", (min_score, stage, stage, registrable, registrable, limit))
     out = []

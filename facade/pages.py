@@ -16,8 +16,16 @@ from aiohttp_socks import ProxyConnector
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 SOCIAL_REFERER = "https://www.facebook.com/"
 MAX_BYTES = 2_000_000
-PARKED = re.compile(r"domain (is|may be) for sale|buy this domain|parked (free|domain)|this domain is parked|"
-                    r"sedoparking|afternic|hugedomains|dan\.com|domain parking", re.I)
+PARKED = re.compile(r"domain (is|may be) for sale|\.\w+ is for sale|buy this domain|parked (free|domain)|"
+                    r"this domain is parked|sedoparking|afternic|hugedomains|dan\.com|domain parking", re.I)
+# Tracking and ad IDs: the same ID on two sites means the same account runs both.
+TRACKERS = [
+    ("ga", re.compile(r"\b(UA-\d{4,10}-\d{1,4}|G-[A-Z0-9]{8,12})\b")),   # Google Analytics
+    ("gtm", re.compile(r"\b(GTM-[A-Z0-9]{5,8})\b")),                     # Google Tag Manager
+    ("adsense", re.compile(r"\b(ca-pub-\d{10,20})\b")),                  # Google AdSense
+    ("ym", re.compile(r"(?:ym\(\s*|mc\.yandex\.ru/watch/)(\d{5,10})")),  # Yandex Metrika
+    ("fb", re.compile(r"fbq\(\s*['\"]init['\"]\s*,\s*['\"](\d{10,20})")),  # Facebook Pixel
+]
 _extract = tldextract.TLDExtract(suffix_list_urls=())
 
 
@@ -89,8 +97,14 @@ class Page:
     classes: set[str] = field(default_factory=set)
     words: list[str] = field(default_factory=list)
     icon_href: str = ""
-    icon: str = ""       # first 16 hex of the favicon's SHA-256
+    icon: str = ""       # the favicon's SHA-256, as urlscan's hash: search uses it
+    trackers: list[str] = field(default_factory=list)  # e.g. ["ga:UA-1234-1", "ym:987654"]
     error: str = ""
+
+    @property
+    def template(self) -> str:
+        """Hash of the page's first 400 tags: two sites built from the same page share it."""
+        return hashlib.sha1(" ".join(self.tags[:400]).encode()).hexdigest()[:16] if len(self.tags) >= 30 else ""
 
     @property
     def parked(self) -> bool:
@@ -140,6 +154,7 @@ def parse(page: Page, html: str) -> Page:
         pass
     page.tags, page.classes, page.words, page.title = p.tags[:5000], p.classes, p.words[:20000], " ".join(p.title.split())
     page.icon_href = p.icon
+    page.trackers = sorted({f"{kind}:{m}" for kind, rx in TRACKERS for m in rx.findall(html)})
     return page
 
 
@@ -158,7 +173,7 @@ async def fetch(session, url: str, referer: str | None = None) -> Page:
         icon_url = urljoin(page.final_url, page.icon_href or "/favicon.ico")
         async with session.get(icon_url, headers=headers) as resp:
             if resp.status == 200:
-                page.icon = hashlib.sha256(await resp.content.read(MAX_BYTES)).hexdigest()[:16]
+                page.icon = hashlib.sha256(await resp.content.read(MAX_BYTES)).hexdigest()
     except Exception as e:  # unreachable sites are common; record why and move on
         page.error = f"{type(e).__name__}: {e}"[:200]
     return page

@@ -7,7 +7,7 @@ import time
 
 import aiohttp
 
-from . import activity, enrich, pages, store
+from . import activity, campaigns, enrich, pages, store
 
 log = logging.getLogger("facade.triage")
 ANALYST_SCORE = 60  # total needed to reach the analyst's queue
@@ -131,7 +131,9 @@ class Triage:
         stage, total, ev = score(cand, info, real_ns, self.fetching, direct, social, ref)
         page = social or direct
         details = {**info, "final_url": page.final_url if page else None, "chain": page.chain if page else [],
-                   "title": page.title if page else None, "error": page.error if page else None}
+                   "title": page.title if page else None, "error": page.error if page else None,
+                   "icon": page.icon if page else None, "trackers": page.trackers if page else [],
+                   "template": page.template if page else None}
         store.save_triage(self.db, reg, stage, total, ev, details)
         self.db.commit()
         say(f"result: {stage}, score {total}")
@@ -150,6 +152,9 @@ class Triage:
         self.state = "starting"
         try:
             await self._loop(sem, once, limit)
+            s = campaigns.recluster(self.db)  # new results may link domains into campaigns
+            activity.add("triage", f"grouped {s['in_campaigns']} domains into {s['campaigns']} campaign"
+                                   f"{'s' if s['campaigns'] != 1 else ''} ({s['links']} links)")
         finally:
             if not self.state.startswith("finished"):
                 self.state = "stopped"

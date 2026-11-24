@@ -19,6 +19,8 @@ def main(argv=None) -> int:
     b.add_argument("--offline", action="store_true", help="use cached crt.sh dates only")
     b.add_argument("--background", type=Path, help="file of ordinary domains, one per line, to count false alarms")
     b.add_argument("--json", action="store_true")
+    b.add_argument("--campaigns", action="store_true",
+                   help="instead: how the DOJ domains link into campaigns on certificate history (cached crt.sh data)")
     c = sub.add_parser("collect", help="follow all current CT logs and store candidates (runs until stopped)")
     c.add_argument("--db", default="facade.db")
     c.add_argument("--logs", nargs="*", help="only logs whose name contains one of these words, e.g. Willow Nimbus")
@@ -40,6 +42,11 @@ def main(argv=None) -> int:
     lb.add_argument("--db", default="facade.db")
     pr = sub.add_parser("precision", help="stage counts and precision of the analyst queue on your labels")
     pr.add_argument("--db", default="facade.db")
+    cl = sub.add_parser("cluster", help="link candidates by shared infrastructure and update campaigns")
+    cl.add_argument("--db", default="facade.db")
+    cs = sub.add_parser("campaigns", help="list campaigns, or show one with its links and hunting queries")
+    cs.add_argument("id", nargs="?")
+    cs.add_argument("--db", default="facade.db")
     ap = sub.add_parser("app", help="open the dashboard in your browser (runs until Ctrl+C)")
     ap.add_argument("--db", default="facade.db")
     ap.add_argument("--port", type=int, default=8080)
@@ -52,6 +59,20 @@ def main(argv=None) -> int:
             if name:
                 print(json.dumps(screen.check(name), ensure_ascii=False))
     elif a.cmd == "backtest":
+        if a.campaigns:
+            r = backtest.campaign_backtest()
+            if a.json:
+                print(json.dumps(r, indent=1))
+            else:
+                print(f"{r['in_campaigns']} of {r['doj_domains']} DOJ domains link into {r['campaigns']} campaigns "
+                      f"(sizes {r['sizes']}) on certificate history alone")
+                for g in r["groups"]:
+                    print("  " + ", ".join(g))
+                print(f"Alone: {', '.join(r['alone']) or 'none'}")
+                print(f"Seeds {', '.join(r['seeds'])} reach {r['reached_from_seeds']} domains")
+                print(f"Control: {r['background_domains']} unrelated lookalike domains form "
+                      f"{r['background_links']} links ({r['background_in_campaigns']} domains in campaigns)")
+            return 0
         result = backtest.run(offline=a.offline, background=a.background)
         print(json.dumps(result, indent=1)) if a.json else backtest.print_report(result)
     elif a.cmd == "collect":
@@ -79,6 +100,17 @@ def main(argv=None) -> int:
         if not store.set_verdict(store.connect(a.db), a.domain.lower(), a.verdict, a.note):
             print(f"{a.domain} is not a stored candidate (use its registrable domain, e.g. fox-news.top)")
             return 1
+    elif a.cmd == "cluster":
+        from . import campaigns
+        print(json.dumps(campaigns.recluster(store.connect(a.db))))
+    elif a.cmd == "campaigns":
+        from . import campaigns
+        db = store.connect(a.db)
+        if a.id:
+            print(json.dumps(campaigns.campaign_detail(db, a.id), indent=1, ensure_ascii=False))
+        else:
+            for c in campaigns.campaign_list(db):
+                print(json.dumps(c, ensure_ascii=False))
     elif a.cmd == "app":
         from .app import serve
         serve(a.db, a.port, open_browser=not a.no_browser)

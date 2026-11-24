@@ -66,7 +66,7 @@ def test_backtest_offline(tmp_path, screen, monkeypatch):
                      "bild.work,bild.de,2024-09-04,t\n"
                      "rrn.media,,2024-09-04,t\n"
                      "rbk.media,rbc.ru,2024-09-04,t\n")
-    monkeypatch.setattr(backtest, "first_seen", lambda domains, offline: {"bild.work": "2024-06-06"})
+    monkeypatch.setattr(backtest, "first_seen", lambda domains, offline, reported: {"bild.work": "2024-06-06"})
     s = backtest.run(truth, offline=True, screen=screen)["summary"]
     assert (s["watched_impersonations"], s["flagged"], s["median_lead_days"]) == (1, 1, 90)
     assert s["not_watched"] == ["rbk.media"]

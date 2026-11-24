@@ -11,7 +11,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import activity, backtest, pages, store
+from . import activity, backtest, campaigns, pages, store
 from .collector import Collector
 from .names import Screen
 from .triage import Triage
@@ -163,6 +163,9 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
     async def run_backtest(_):
         return web.json_response(backtest.run(offline=True, screen=d.screen))
 
+    async def run_campaign_backtest(_):
+        return web.json_response(backtest.campaign_backtest())
+
     async def set_proxy(req):
         url = str((await req.json()).get("url", "")).strip()
         if url and not re.match(r"^(https?|socks5|socks4)://[^\s/]+(:\d+)?/?$", url):
@@ -189,6 +192,20 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
         d.background(f"recheck {domain}", d.triage.check_now(domain))
         return web.json_response({"ok": True})
 
+    async def campaign_list(_):
+        return web.json_response(campaigns.campaign_list(d.db))
+
+    async def campaign(req):
+        detail = campaigns.campaign_detail(d.db, req.query.get("id", ""))
+        if not detail:
+            raise web.HTTPNotFound(text="no such campaign")
+        return web.json_response(detail)
+
+    async def cluster(_):
+        s = campaigns.recluster(d.db)
+        activity.add("triage", f"regrouped: {s['in_campaigns']} domains in {s['campaigns']} campaigns ({s['links']} links)")
+        return web.json_response(s)
+
     async def cleanup(_):
         for name in list(d.tasks):
             d.stop(name)
@@ -199,11 +216,15 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
     app.router.add_post("/api/proxy/check", check_proxy)  # before the generic /api/{name}/{action}
     app.router.add_get("/api/related", related)
     app.router.add_post("/api/recheck", recheck)
+    app.router.add_get("/api/campaigns", campaign_list)
+    app.router.add_get("/api/campaign", campaign)
+    app.router.add_post("/api/cluster", cluster)
     app.router.add_post("/api/{name}/{action}", control)
     app.router.add_get("/api/candidates", candidates)
     app.router.add_post("/api/label", label)
     app.router.add_get("/api/screen", screen)
     app.router.add_get("/api/backtest", run_backtest)
+    app.router.add_get("/api/backtest/campaigns", run_campaign_backtest)
     app.on_cleanup.append(cleanup)
     return app
 

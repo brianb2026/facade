@@ -33,7 +33,7 @@ button, input, select { font: inherit; }
 .tab { height: 24px; padding: 0 14px; border: 1px solid var(--rule); border-bottom: 0; border-radius: 3px 3px 0 0; background: #DADADA; cursor: pointer; }
 .tab.on { background: var(--panel); font-weight: 600; position: relative; z-index: 1; }
 main { flex: 1; min-height: 0; border-top: 1px solid var(--rule); padding: 4px; display: flex; }
-.view { flex: 1; min-height: 0; display: none; gap: 4px; }
+.view { flex: 1; min-height: 0; min-width: 0; display: none; gap: 4px; }
 .view.on { display: flex; }
 .pane { background: var(--panel); border: 1px solid var(--rule); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .pane-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 26px; padding: 2px 8px;
@@ -84,7 +84,9 @@ pre { margin: 0; padding: 6px 8px; font: 11px/1.4 var(--mono); white-space: pre-
 .section { border-top: 1px solid var(--line); padding-top: 8px; }
 .proxy-input { width: 230px; font-family: var(--mono); font-size: 11px; height: 22px; }
 .ok { color: var(--ok); }
-@media (max-width: 900px) { .view.on { flex-direction: column; } #detail { width: auto; } }
+#camp-detail { width: 520px; flex: none; }
+@media (max-width: 1100px) { #camp-detail { width: 420px; } }
+@media (max-width: 900px) { .view.on { flex-direction: column; } #detail, #camp-detail { width: auto; } }
 </style>
 </head>
 <body>
@@ -110,6 +112,7 @@ pre { margin: 0; padding: 6px 8px; font: 11px/1.4 var(--mono); white-space: pre-
   <nav class="tabs">
     <button class="tab on" data-view="v-live">Live</button>
     <button class="tab" data-view="v-cands">Candidates</button>
+    <button class="tab" data-view="v-camps">Campaigns</button>
     <button class="tab" data-view="v-backtest">Backtest</button>
     <button class="tab" data-view="v-screen">Screen names</button>
     <button class="tab" data-view="v-log">Log</button>
@@ -161,10 +164,31 @@ pre { margin: 0; padding: 6px 8px; font: 11px/1.4 var(--mono); white-space: pre-
     </div>
   </section>
 
+  <section class="view" id="v-camps">
+    <div class="pane" style="flex:1">
+      <div class="pane-head"><h2>Campaigns</h2><span class="dim mono" id="camp-count"></span>
+        <button class="tb" id="camp-regroup">Regroup now</button><span class="dim" id="camp-msg">domains linked by shared infrastructure; regrouped after every triage run</span></div>
+      <div class="scroll">
+        <table><thead><tr><th>Campaign</th><th>Domains</th><th>Imitates</th><th>First seen</th><th>Last seen</th><th>Top score</th><th>Confirmed</th></tr></thead><tbody id="camp-rows"></tbody></table>
+        <div class="empty" id="camp-empty">No campaigns yet. A campaign forms when two or more candidates share rare infrastructure: a tracking ID, an address, name servers, a redirect. Parking services and big CDNs don't count.</div>
+      </div>
+    </div>
+    <div class="pane" id="camp-detail">
+      <div class="pane-head"><h2>Campaign</h2></div>
+      <div class="scroll"><div class="detail-body" id="camp-body"><div class="dim">Select a campaign.</div></div></div>
+    </div>
+  </section>
+
   <section class="view" id="v-backtest">
     <div class="pane" style="flex:1">
       <div class="pane-head"><h2>Backtest: domains the DOJ seized from Doppelganger</h2><button class="tb primary" id="bt-run">Run</button><span class="dim" id="bt-sum"></span></div>
-      <div class="scroll"><table><thead><tr><th>Domain</th><th>Imitates</th><th>Scope</th><th>Score</th><th>Caught</th><th>First certificate</th><th>Days before seizure</th><th>Why</th></tr></thead><tbody id="bt-rows"></tbody></table></div>
+      <div class="scroll"><table><thead><tr><th>Domain</th><th>Imitates</th><th>Scope</th><th>Score</th><th>Caught</th><th>First certificate</th><th>Days before seizure</th><th>Why</th></tr></thead><tbody id="bt-rows"></tbody></table>
+        <div class="section" style="padding:8px">
+          <h4>Campaigns on certificate history alone</h4>
+          <div class="dim">Do the seized domains link into campaigns using only crt.sh data from before the seizure (shared certificates, first-certificate days, renewal days)? A control group of unrelated lookalike domains shows how often links form by chance.</div>
+          <div id="bt-camps" class="mono" style="margin-top:6px; white-space:pre-wrap"></div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -407,7 +431,8 @@ function renderDetail(r) {
     el("div", { class: "section" }, el("h4", {}, "Page"),
       d.final_url || d.error ? kv([["Title", d.title], ["Final URL", d.final_url], ["Redirects", (d.chain || []).length > 1 ? d.chain : null], ["Fetch error", d.error]])
         : el("div", { class: "dim" }, stage === "waiting-for-proxy" ? "Not fetched: set a proxy first." : "Not fetched.")),
-    el("div", { class: "section" }, el("h4", {}, "Shares infrastructure with"), related),
+    el("div", { class: "section" }, el("h4", {}, "Shares infrastructure with"), related,
+      r.campaign ? el("div", { style: "margin-top:4px" }, "Part of campaign ", el("a", { href: "#", onclick: ev => { ev.preventDefault(); openCampaign(r.campaign); } }, r.campaign)) : null),
     el("div", { class: "section links" }, el("h4", {}, "Look it up elsewhere (these don't visit the site)"),
       link("crt.sh certificates", `https://crt.sh/?q=${enc}`), link("urlscan.io", `https://urlscan.io/search/#domain:${enc}`),
       link("VirusTotal", `https://www.virustotal.com/gui/domain/${enc}`), link("RDAP", `https://rdap.org/domain/${enc}`)),
@@ -424,6 +449,99 @@ async function openCandidate(domain) {
   await refreshCandidates(); select(domain); showTab("v-cands");
 }
 
+// ---- campaigns
+const camp = { selected: null };
+async function refreshCampaigns() {
+  const list = await api("/api/campaigns");
+  $("#camp-count").textContent = `${list.length} active`;
+  $("#camp-empty").hidden = list.length > 0;
+  $("#camp-rows").replaceChildren(...list.map(c => el("tr", { class: c.id === camp.selected ? "sel" : "", onclick: () => openCampaign(c.id) },
+    el("td", { class: "mono" }, c.id), el("td", { class: "num" }, c.size), el("td", {}, c.imitates.join(", ")),
+    el("td", { class: "mono" }, c.first_seen.slice(0, 16).replace("T", " ")), el("td", { class: "mono" }, c.last_seen.slice(0, 16).replace("T", " ")),
+    el("td", { class: "num" + (c.top_score >= 60 ? " hot" : "") }, c.top_score), el("td", { class: "num" }, c.confirmed))));
+}
+$("#camp-regroup").onclick = async () => {
+  const s = await api("/api/cluster", {});
+  $("#camp-msg").textContent = `${s.in_campaigns} domains in ${s.campaigns} campaigns · ${s.links} links among ${s.candidates} triaged candidates`;
+  refreshCampaigns(); if (camp.selected) openCampaign(camp.selected, false);
+};
+
+async function openCampaign(id, switchTab = true) {
+  camp.selected = id;
+  if (switchTab) showTab("v-camps");
+  let d;
+  try { d = await api("/api/campaign?" + new URLSearchParams({ id })); }
+  catch { $("#camp-body").replaceChildren(el("div", { class: "dim" }, `${id} no longer exists (merged or dissolved).`)); return; }
+  refreshCampaigns();
+  const copy = text => navigator.clipboard.writeText(text).catch(() => {});
+  $("#camp-body").replaceChildren(
+    el("h3", {}, d.id),
+    el("div", { class: "dim" }, `${d.members.length} domains · ${d.edges.length} links`),
+    graph(d.members, d.edges),
+    el("div", { class: "section" }, el("h4", {}, "Domains"),
+      el("table", {}, el("tbody", {}, ...d.members.map(m => el("tr", {},
+        el("td", { class: "mono" }, el("a", { href: "#", onclick: ev => { ev.preventDefault(); openCandidate(m.registrable); } }, m.registrable)),
+        el("td", {}, m.evidence[0].real), el("td", {}, el("span", { class: "stage " + (m.stage || "") }, m.stage || "untriaged")),
+        el("td", { class: "num" }, m.total ?? m.score), el("td", {}, m.verdict || "")))))),
+    el("div", { class: "section" }, el("h4", {}, "Why they are linked"),
+      ...d.edges.map(e => el("div", { style: "margin-bottom:6px" },
+        el("div", { class: "mono" }, `${e.a} — ${e.b}`, el("span", { class: "dim" }, ` · weight ${e.weight}`)),
+        evidenceList(e.shared.map(s => ({ points: s.weight, why: s.why })))))),
+    el("div", { class: "section" }, el("h4", {}, "Hunting queries"),
+      el("div", { class: "dim" }, "Searches that find more of this campaign's infrastructure. They query the services, not the sites."),
+      ...d.queries.map(q => el("div", { style: "margin-top:6px" },
+        el("div", {}, el("b", {}, q.where), ` · ${q.what} `,
+          q.url ? el("a", { href: q.url, target: "_blank", rel: "noopener noreferrer" }, "open") : null, " ",
+          el("a", { href: "#", onclick: ev => { ev.preventDefault(); copy(q.query); } }, "copy")),
+        el("div", { class: "mono dim", style: "overflow-wrap:anywhere" }, q.query)))),
+    el("div", { class: "section" }, el("h4", {}, "History"),
+      ...d.events.map(e => el("div", {}, el("span", { class: "mono dim" }, e.at.slice(0, 16).replace("T", " ")), ` ${e.kind}: ${e.detail}`))));
+}
+
+// A small force-directed drawing: nodes repel, links pull by weight. Text goes in as text nodes only.
+function graph(members, edges) {
+  const NS = "http://www.w3.org/2000/svg", W = 480, H = 260;
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("width", "100%");
+  svg.style.background = "#FAFAFA"; svg.style.border = "1px solid var(--line)";
+  const n = members.map((m, i) => ({ id: m.registrable, hot: (m.total ?? m.score) >= 60,
+    x: W / 2 + 90 * Math.cos(2 * Math.PI * i / members.length), y: H / 2 + 70 * Math.sin(2 * Math.PI * i / members.length) }));
+  const at = Object.fromEntries(n.map(p => [p.id, p]));
+  const links = edges.map(e => ({ a: at[e.a], b: at[e.b], w: e.weight })).filter(l => l.a && l.b);
+  const k = Math.sqrt(W * H / Math.max(n.length, 1)) * 0.6;
+  for (let it = 0, t = 30; it < 250; it++, t *= 0.985) {
+    for (const p of n) { p.dx = 0; p.dy = 0; }
+    for (const p of n) for (const q of n) if (p !== q) {
+      const dx = p.x - q.x, dy = p.y - q.y, d = Math.max(Math.hypot(dx, dy), 1);
+      p.dx += dx / d * k * k / d; p.dy += dy / d * k * k / d;
+    }
+    for (const l of links) {
+      const dx = l.a.x - l.b.x, dy = l.a.y - l.b.y, d = Math.max(Math.hypot(dx, dy), 1), f = d * d / k * Math.min(l.w / 4, 2);
+      l.a.dx -= dx / d * f; l.a.dy -= dy / d * f; l.b.dx += dx / d * f; l.b.dy += dy / d * f;
+    }
+    for (const p of n) {
+      const d = Math.max(Math.hypot(p.dx, p.dy), 1);
+      p.x = Math.min(W - 70, Math.max(70, p.x + p.dx / d * Math.min(d, t)));
+      p.y = Math.min(H - 20, Math.max(20, p.y + p.dy / d * Math.min(d, t)));
+    }
+  }
+  for (const l of links) {
+    const line = document.createElementNS(NS, "line");
+    Object.entries({ x1: l.a.x, y1: l.a.y, x2: l.b.x, y2: l.b.y, stroke: "#8A9BB8", "stroke-width": Math.min(1 + l.w / 3, 6) })
+      .forEach(([a, v]) => line.setAttribute(a, v));
+    svg.append(line);
+  }
+  for (const p of n) {
+    const g = document.createElementNS(NS, "g"), c = document.createElementNS(NS, "circle"), tx = document.createElementNS(NS, "text");
+    Object.entries({ cx: p.x, cy: p.y, r: 6, fill: p.hot ? "#B3261E" : "#1F3F6E" }).forEach(([a, v]) => c.setAttribute(a, v));
+    Object.entries({ x: p.x + 9, y: p.y + 4, "font-size": 10, "font-family": "ui-monospace, Menlo, monospace", fill: "#111" }).forEach(([a, v]) => tx.setAttribute(a, v));
+    tx.textContent = p.id;
+    g.append(c, tx); g.style.cursor = "pointer"; g.addEventListener("click", () => openCandidate(p.id));
+    svg.append(g);
+  }
+  return svg;
+}
+
 // ---- backtest
 $("#bt-run").onclick = async () => {
   $("#bt-sum").textContent = "running…";
@@ -434,6 +552,11 @@ $("#bt-run").onclick = async () => {
     el("tr", {}, el("td", { class: "mono" }, o.domain), el("td", {}, o.imitates_domain), el("td", {}, o.scope),
       el("td", { class: "num" }, o.score), el("td", { class: o.flagged ? "" : "dim" }, o.flagged ? "yes" : "no"),
       el("td", { class: "mono" }, o.first_cert || ""), el("td", { class: "num" }, o.lead_days ?? ""), el("td", { class: "dim" }, o.why))));
+  const c = await api("/api/backtest/campaigns");
+  $("#bt-camps").textContent = `${c.in_campaigns} of ${c.doj_domains} seized domains link into ${c.campaigns} campaigns:\n` +
+    c.groups.map(g => "  " + g.join(", ")).join("\n") +
+    `\nAlone: ${c.alone.join(", ") || "none"}\nSeeds ${c.seeds.join(", ")} reach ${c.reached_from_seeds} domains.` +
+    `\nControl: ${c.background_domains} unrelated lookalike domains, ${c.background_links} links.`;
 };
 
 // ---- screen names
@@ -445,7 +568,7 @@ $("#sc-run").onclick = async () => {
     el("td", { class: "dim" }, r.evidence.map(e => `${e.points}: ${e.why}`).join(" · ")))));
 };
 
-refreshStatus(); refreshCandidates();
+refreshStatus(); refreshCandidates(); refreshCampaigns();
 setInterval(refreshStatus, 2000);
 setInterval(refreshCandidates, 4000);
 </script>

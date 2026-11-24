@@ -2,7 +2,7 @@
 
 Finds fake copies of news outlets and government sites as they are set up, from Certificate Transparency logs and new domain registrations.
 
-**Status: phase 2 (triage).** The collector follows every current CT log (classic RFC 6962 and tiled [static-ct-api](https://c2sp.org/static-ct-api) logs), screens each certificate's names and stores candidates in SQLite. Triage then checks DNS, registration (RDAP) and hosting network, fetches the page twice (direct, and as a visitor from Facebook), compares it with the real outlet's page, and gives a total score. Campaign clustering and the app come next.
+**Status: phase 3 (campaigns).** The collector follows every current CT log (classic RFC 6962 and tiled [static-ct-api](https://c2sp.org/static-ct-api) logs), screens each certificate's names and stores candidates in SQLite. Triage checks DNS, registration (RDAP) and hosting network, fetches the page twice (direct, and as a visitor from Facebook) through a proxy, compares it with the real outlet's page, and gives a total score. Campaigns then link candidates that share rare infrastructure. Social media watching (phase 4) comes next.
 
 ### Dashboard
 
@@ -75,6 +75,38 @@ The collector starts each log at its current end and keeps its place per log in 
 
 Measured on 23 Nov 2026 (10-core Mac, 37 logs, catching up on a 30-minute backlog): **16,200–16,900 certificates a second** with one process at ~95% CPU before, **42,800–47,600** after, on about 3 cores. At the head of the logs the rate is simply how fast certificates are issued, about 2,500–3,500 a second. Geomys's logs still answer 429 to single requests while catching up; every certificate is also in another log. Following every log uses a lot of bandwidth; `--logs` can trim that.
 
+### Campaigns
+
+```bash
+uv run python -m facade cluster                   # relink everything (also runs after every triage run)
+uv run python -m facade campaigns                 # list
+uv run python -m facade campaigns FCD-2026-001    # members, why each pair is linked, hunting queries, history
+uv run python -m facade backtest --campaigns      # the DOJ domains on certificate history alone
+```
+
+Triage records each site's fingerprints: addresses, name servers, network, registrar and registration day, first-certificate day and issuer, tracking and ad IDs (Google Analytics and Tag Manager, AdSense, Yandex Metrika, Facebook Pixel), site icon hash, a hash of the page template, and domains it redirects through. Two domains are linked when the values they share add up to 3 or more. Each value counts by its kind and by how rare it is among all candidates (capped, so one weak kind of evidence is never enough alone):
+
+| Kind | Weight | Why |
+|---|---:|---|
+| same certificate | 2.0 | one certificate names both |
+| tracking or ad ID | 1.5 | one analytics or ad account runs both |
+| redirect through the same domain | 1.2 | |
+| address, name servers | 1.0 | |
+| first certificate the same day, same issuer | 0.8 | set up in one batch |
+| page template, site icon | 0.6 | also true of two clones of one outlet |
+| registered the same day, same registrar | 0.5 | |
+| renewal certificate the same day, same issuer | 0.3 | renewed by one machine; counts only if at least half the smaller domain's renewal days coincide, and adds at most 1.5 |
+| network, registrar | 0.2 | |
+
+Values on more than 10% of candidates (or 25) are ignored, and so are big CDNs, parking services (GoDaddy, Team Internet, Sedo, Bodis), shared DNS providers (GoDaddy, Namecheap, Cloudflare enterprise, AWS, Azure…) and the hosting of parked pages: on the live data, those were the only links before they were excluded. Linked domains form a campaign with a stable ID (FCD-2026-001) that survives regrouping; growth, merges, splits and dissolving are recorded. Each campaign gets hunting queries (urlscan.io searches for its addresses, icon hash, tracking IDs and members) that find more of its infrastructure without visiting the sites.
+
+**Campaign backtest.** The seized domains no longer show their old hosting, and urlscan.io has no public history for them, so the only historical evidence is their certificates on crt.sh (31 of 32 domains, 1,627 certificates, before the seizure only). A control group of 40 unrelated lookalike domains from the live runs (crt.sh histories in `data/crtsh_background.json`) checks how often links form by chance.
+
+- First version: 8 of 31 seized domains in 3 campaigns, but the control group formed 103 false links. Busy domains with hundreds of certificates share some renewal days with any other busy domain.
+- Now (renewal days count only when most of them coincide): **the control group forms 0 links**, and 3 of 31 seized domains link into one campaign: bild.work, sueddeutsche.co and tagesspiegel.co (first certificate the same day, renewals together).
+
+More batches are visible by eye (domains whose first certificate came the same day), but one shared day is deliberately not enough evidence alone. Certificate history alone cannot meet the design's target of recovering the set from three seeds; that needs the hosting, name-server and tracker data FACADE now records for live sites.
+
 ## How the name screen scores
 
 Each rule that fires is a line of evidence. The score is the strongest line; 15 or more passes to the next stage.
@@ -101,6 +133,7 @@ Domains the outlet or agency owns score 0. The rules were tightened after two li
 - `data/watchlist.csv`: 83 news outlets in Germany, France, the US and Ukraine. `labels` overrides the name taken from the domain (abcnews.go.com → abcnews). `common` marks outlets whose name is an ordinary word, or one letter from one (t-online / online).
 - `data/dotgov-federal.csv`: CISA's list of federal .gov domains ([cisagov/dotgov-data](https://github.com/cisagov/dotgov-data)).
 - `data/ground_truth.csv`: the 32 domains in the DOJ's 4 September 2024 Doppelganger seizure, as tabled by [CircleID](https://circleid.com/posts/a-dns-investigation-of-the-32-doppelganger-websites-seized-by-the-u.s-government) (list credited to The Hacker News). Not yet checked against the [affidavit](https://www.justice.gov/d9/2024-09/doppelganger_affidavit_9.4.24.pdf). `imitates_domain` is blank for sites with their own brand.
-- `data/crtsh_first_seen.json`: each ground-truth domain's earliest CT log entry from crt.sh, cached so the backtest reruns offline.
+- `data/crtsh.json`: every certificate crt.sh lists for the ground-truth domains (issuer, issue date, names), cached so the backtests rerun offline.
+- `data/crtsh_background.json`: the same for unrelated lookalike domains from the live runs, the control group for the campaign backtest.
 
-"Days early" in the backtest counts from the first certificate to the DOJ seizure date, not to the first public report about each domain. Most of these were reported earlier, so the true lead time is shorter.
+"Days early" in the backtest counts from the first certificate (2022 or later, before the seizure) to the DOJ seizure date, not to the first public report about each domain. Most of these were reported earlier, so the true lead time is shorter. With crt.sh data for 31 of 32 domains, the median for the 12 caught impersonations is 668 days.

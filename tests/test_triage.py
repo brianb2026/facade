@@ -111,6 +111,7 @@ def test_triage_end_to_end(tmp_path, monkeypatch):
             monkeypatch.setattr(enrich, "DOH", str(server.make_url("/dns")))
             monkeypatch.setattr(enrich, "RDAP", str(server.make_url("/rdap/")))
             monkeypatch.setattr(enrich, "BOOTSTRAP", str(server.make_url("/bootstrap.json")))
+            monkeypatch.setattr(pages, "warp_running", lambda: False)  # a real WARP can't reach this test server
             monkeypatch.setattr(enrich, "_bootstrap", None)
             monkeypatch.setattr(triage, "page_url", lambda d: str(server.make_url(f"/site/{d.removeprefix('www.')}/")))
             await triage.Triage(db, direct=True).run(once=True)
