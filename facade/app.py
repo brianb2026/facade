@@ -11,7 +11,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import activity, backtest, campaigns, pages, spread, store
+from . import activity, backtest, campaigns, hunt, pages, spread, store
 from .collector import Collector
 from .names import Screen
 from .triage import Triage
@@ -210,6 +210,10 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
         activity.add("triage", f"regrouped: {s['in_campaigns']} domains in {s['campaigns']} campaigns ({s['links']} links)")
         return web.json_response(s)
 
+    async def sweep(req):
+        text = str((await req.json()).get("text", ""))[:200_000]
+        return web.json_response(hunt.sweep(d.db, text))
+
     async def shares(_):
         return web.json_response(store.share_counts(d.db))
 
@@ -234,6 +238,7 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
     app.router.add_post("/api/proxy/check", check_proxy)  # before the generic /api/{name}/{action}
     app.router.add_get("/api/related", related)
     app.router.add_post("/api/recheck", recheck)
+    app.router.add_post("/api/sweep", sweep)
     app.router.add_get("/api/shares", shares)
     app.router.add_get("/api/spread", spread_report)
     app.router.add_get("/api/campaigns", campaign_list)
@@ -263,3 +268,38 @@ def serve(db_path, port: int = 8080, open_browser: bool = True) -> None:
     app.on_startup.append(opened)
     print(f"FACADE dashboard: {url}  (Ctrl+C to stop)")
     web.run_app(app, host="127.0.0.1", port=port, print=None, access_log=None)  # the page polls every 2 s
+
+
+def start_in_thread(db_path) -> tuple[str, "asyncio.AbstractEventLoop", web.AppRunner]:
+    """Runs the dashboard server on a free local port in a background thread; returns its URL."""
+    import threading
+    log = LogBuffer()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    logging.getLogger().addHandler(log)
+    loop = asyncio.new_event_loop()
+    ready = threading.Event()
+    holder = {}
+
+    def serve():
+        asyncio.set_event_loop(loop)
+        # Built here: a SQLite connection may only be used on the thread that opened it.
+        runner = holder["runner"] = web.AppRunner(make_app(db_path, log), access_log=None)
+        loop.run_until_complete(runner.setup())
+        loop.run_until_complete(web.TCPSite(runner, "127.0.0.1", 0).start())
+        ready.set()
+        loop.run_forever()
+    threading.Thread(target=serve, daemon=True, name="facade-server").start()
+    if not ready.wait(15):
+        raise RuntimeError("the dashboard server did not start")
+    runner = holder["runner"]
+    host, port = runner.addresses[0][:2]
+    return f"http://{host}:{port}/", loop, runner
+
+
+def desktop(db_path) -> None:
+    """The dashboard in its own window, as in ANTA. Closing the window stops collector, triage and Bluesky."""
+    import webview  # optional: uv sync --extra desktop
+    url, loop, runner = start_in_thread(db_path)
+    webview.create_window("FACADE", url, width=1440, height=900, min_size=(900, 600))
+    webview.start()
+    asyncio.run_coroutine_threadsafe(runner.cleanup(), loop).result(timeout=15)

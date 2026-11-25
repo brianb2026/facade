@@ -2,22 +2,30 @@
 
 Finds fake copies of news outlets and government sites as they are set up, from Certificate Transparency logs and new domain registrations.
 
-**Status: phase 4 (spread).** The collector follows every current CT log (classic RFC 6962 and tiled [static-ct-api](https://c2sp.org/static-ct-api) logs), screens each certificate's names and stores candidates in SQLite. Triage checks DNS, registration (RDAP) and hosting network, fetches the page twice (direct, and as a visitor from Facebook) through a proxy, compares it with the real outlet's page, and gives a total score. Campaigns link candidates that share rare infrastructure. The Bluesky watcher finds public posts linking to candidates and scores coordination between the accounts that share them. Reports and disclosure (phase 6) come next; Telegram, Meta's Ad Library and Mastodon wait for accounts.
+**Status: phase 5 (analyst app).** The collector follows every current CT log (classic RFC 6962 and tiled [static-ct-api](https://c2sp.org/static-ct-api) logs), screens each certificate's names and stores candidates in SQLite. Triage checks DNS, registration (RDAP) and hosting network, fetches the page twice (direct, and as a visitor from Facebook) through a proxy, compares it with the real outlet's page, and gives a total score. Campaigns link candidates that share rare infrastructure. The Bluesky watcher finds public posts linking to candidates and scores coordination between the accounts that share them. Everything runs from a desktop window or the browser dashboard. Reports and disclosure (phase 6) come next; Telegram, Meta's Ad Library and Mastodon wait for accounts.
 
-### Dashboard
+### Desktop app and dashboard
 
 ```bash
 make setup      # first time only
-make app        # opens http://127.0.0.1:8080/ in your browser; Ctrl+C in the Terminal to stop
+make launcher   # builds dist/FACADE.app: double-click it, or drag it to Applications or the Dock
+make desktop    # the same window, started from the Terminal
+make app        # the dashboard in your browser instead (http://127.0.0.1:8080/; Ctrl+C to stop)
 ```
 
-From the dashboard you can:
-- start and stop the collector and triage, and set the proxy (with a check that it really hides your address);
-- watch the **Live** tab: every hit, every triage step, each CT log's progress and errors, and a sample of the names going by;
-- browse candidates by stage; the details pane explains the stage, lists every evidence line, the certificate, infrastructure and page, other candidates on the same address or name servers, and safe lookup links (crt.sh, urlscan, VirusTotal, RDAP); re-check a candidate on demand, copy it defanged, and set a verdict with a note;
-- run the backtest, screen names by hand and read the log.
+The desktop window (pywebview, as in ANTA; installed with `uv sync --extra desktop`) and the browser dashboard are the same app on the project's `facade.db`. Closing the window stops the collector, triage and Bluesky. Keep the project outside Downloads, Desktop and Documents: macOS blocks a newly made app like FACADE.app from reading inside those folders, so the launcher would fail to start.
 
-Triage stops by itself once every candidate is checked; press Start again for new ones. `waiting-for-proxy` never finishes on its own: give it a proxy (below) and those candidates are checked on the next run. Social media watching (Bluesky, Telegram) is phase 4 and not built yet. It only answers on this machine (127.0.0.1) and refuses requests from other websites. `uv run python -m facade app --db other.db --port 8081` uses another database or port.
+From it you can:
+- start and stop the collector, triage and the Bluesky watcher, and set the proxy (with a check that it really hides your address);
+- watch the **Live** tab: every hit, triage step and share as it happens, each CT log's progress and errors, and a sample of the names going by;
+- browse **Candidates** by stage; the details pane explains the stage, lists every evidence line, the certificate, infrastructure and page, related candidates, campaign and shares, with safe lookup links, re-check, copy defanged and verdicts with notes;
+- explore **Campaigns** (graph, why-linked evidence, hunting queries, history) and **Spread** (rhythm chart, coordinated networks, accounts, posts);
+- **Hunt**: paste indicators from someone else's report, defanged or not (domains, URLs, addresses, tracking IDs, icon hashes), and see which FACADE has seen and where;
+- jump anywhere with the command bar (**Ctrl+K** or ⌘K): a domain opens its candidate, `FCD-2026-001` its campaign, anything else goes to Hunt;
+- press **?** on any pane for a plain-language note on what it shows;
+- run the backtests, screen names by hand and read the log.
+
+Triage stops by itself once every candidate is checked; press Start again for new ones. `waiting-for-proxy` never finishes on its own: give it a proxy (below) and those candidates are checked on the next run. The app only answers on this machine (127.0.0.1) and refuses requests from other websites.
 
 ### Command line
 
@@ -34,6 +42,7 @@ uv run python -m facade triage                                    # stops when e
 uv run python -m facade candidates --stage analyst                # what needs your review
 uv run python -m facade label lemonde.ltd confirmed --note "cloned homepage, fake article"
 uv run python -m facade precision                                 # stage counts and precision on your labels
+uv run python -m facade sweep report.txt                          # which indicators from a report FACADE has seen
 ```
 
 ### Proxy: Cloudflare WARP

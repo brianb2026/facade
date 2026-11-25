@@ -1,3 +1,4 @@
+import json
 import asyncio
 
 from aiohttp.test_utils import TestClient, TestServer
@@ -143,3 +144,16 @@ def test_bluesky_control_and_spread_endpoints(tmp_path, monkeypatch):
         assert r["posts"] == [] and r["networks"] == []
         assert (await c.get("/api/spread")).status == 404
     run(tmp_path, monkeypatch, check)
+
+
+def test_server_starts_in_a_thread_on_a_free_port(tmp_path):
+    import urllib.request
+    url, loop, runner = facade_app.start_in_thread(tmp_path / "t.db")
+    try:
+        assert url.startswith("http://127.0.0.1:")
+        with urllib.request.urlopen(url, timeout=5) as r:
+            assert b"FACADE" in r.read()
+        with urllib.request.urlopen(url + "api/status", timeout=5) as r:  # touches the database from the server thread
+            assert json.loads(r.read())["collector"]["running"] is False
+    finally:
+        asyncio.run_coroutine_threadsafe(runner.cleanup(), loop).result(timeout=10)

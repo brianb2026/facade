@@ -69,6 +69,12 @@ pre { margin: 0; padding: 6px 8px; font: 11px/1.4 var(--mono); white-space: pre-
 .statusbar > span { border: 1px solid #C4C4C4; border-right-color: #FAFAFA; border-bottom-color: #FAFAFA; padding: 0 6px; }
 .statusbar b { font: 400 11px var(--mono); color: var(--text); }
 .empty { padding: 16px; color: var(--dim); }
+.spacer { flex: 1; }
+.help-btn { margin-left: auto; width: 18px; height: 18px; padding: 0; border: 1px solid transparent; border-radius: 2px;
+  background: none; color: var(--dim); font: 700 11px/16px var(--sans); cursor: pointer; flex: none; }
+.help-btn:hover, .help-btn:focus-visible { border-color: var(--rule); background: var(--panel); color: var(--accent); }
+.help-pop { position: fixed; z-index: 50; width: min(340px, 90vw); padding: 8px 10px; background: #FFFFE8;
+  border: 1px solid #8C8C70; box-shadow: 2px 3px 8px rgba(0,0,0,0.28); font-size: 12px; line-height: 1.5; }
 table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* detail panes: long names wrap, numbers and dates stay whole */
 .banner { padding: 6px 8px; background: #FFFFE8; border-bottom: 1px solid #D8D8B8; }
 .feed { list-style: none; margin: 0; padding: 0; font-size: 12px; }
@@ -95,7 +101,11 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
 </head>
 <body>
 <header>
-  <div class="bar menubar"><span class="brand">FACADE</span><span class="dim">Fake-outlet Campaign Analysis &amp; Detection Engine</span></div>
+  <div class="bar menubar"><span class="brand">FACADE</span><span class="dim">Fake-outlet Campaign Analysis &amp; Detection Engine</span>
+    <span class="spacer"></span>
+    <input id="cmd" class="proxy-input" style="width:min(340px, 60vw)" aria-label="Go to a domain, campaign or address"
+           placeholder="Go to a domain, campaign or address  (Ctrl+K)">
+  </div>
   <div class="bar">
     <span class="dot" id="c-dot"></span><b>Collector</b>
     <button class="tb" id="c-btn">Start</button>
@@ -122,6 +132,7 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
     <button class="tab" data-view="v-cands">Candidates</button>
     <button class="tab" data-view="v-camps">Campaigns</button>
     <button class="tab" data-view="v-spread">Spread</button>
+    <button class="tab" data-view="v-hunt">Hunt</button>
     <button class="tab" data-view="v-backtest">Backtest</button>
     <button class="tab" data-view="v-screen">Screen names</button>
     <button class="tab" data-view="v-log">Log</button>
@@ -200,6 +211,15 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
     <div class="pane" id="spread-detail">
       <div class="pane-head"><h2>Who shared it</h2></div>
       <div class="scroll"><div class="detail-body" id="spread-body"><div class="dim">Select a domain.</div></div></div>
+    </div>
+  </section>
+
+  <section class="view" id="v-hunt">
+    <div class="pane" style="flex:1">
+      <div class="pane-head"><h2>Sweep indicators</h2><button class="tb primary" id="hunt-run">Sweep</button>
+        <span class="dim" id="hunt-sum">paste indicators from a report: domains, URLs, addresses, tracking IDs, icon hashes; defanged is fine</span></div>
+      <div style="padding:8px"><textarea id="hunt-in" rows="5" aria-label="Indicators to sweep" placeholder="hxxps://lemonde[.]ltd/article, 203.0.113[.]5, UA-1234567-1"></textarea></div>
+      <div class="scroll"><table><thead><tr><th>Indicator</th><th>Kind</th><th>Seen as</th><th>Domain</th><th>Stage</th><th>Score</th><th>Campaign</th></tr></thead><tbody id="hunt-rows"></tbody></table></div>
     </div>
   </section>
 
@@ -657,6 +677,71 @@ function rhythm(posts, name, inNet) {
   add("text", { x: W - 4, y: H - 6, "font-size": 9, fill: "#555", "text-anchor": "end" }, new Date(t1).toISOString().slice(0, 16).replace("T", " ") + " UTC");
   return svg;
 }
+
+// ---- ? help on every pane
+const HELP = {
+  "What FACADE is doing": "Everything happening right now, newest first: hits (a new certificate whose name looks like a watched outlet), each triage step, Bluesky shares, and errors such as a log rate-limiting FACADE.",
+  "Certificate Transparency logs": "Every public log of new HTTPS certificates FACADE follows. Read: entries screened since start. Behind: entries published but not read yet; it shrinks as the collector catches up. A 429 means the log asked FACADE to slow down; it waits and carries on.",
+  "Names going by": "A sample (1 in 97) of the names being screened right now, to show the collector is working. Almost all are ordinary sites.",
+  "Candidates": "Domains whose names look like a watched outlet or agency. The chips filter by triage stage (hover one for what it means); score 60 or more reaches the analyst queue. Click a row for its details.",
+  "Details": "Everything about the selected candidate: why it scored, its certificate, infrastructure and page, other candidates on the same address or name servers, its campaign and Bluesky shares. Set a verdict when you have checked it; confirmed and false-positive verdicts measure precision.",
+  "Campaigns": "Groups of candidates that share rare infrastructure: a tracking ID, an address, name servers, a redirect, the same certificate or setup day. Big CDNs, parking services and shared DNS providers don't count. IDs stay the same when FACADE regroups.",
+  "Campaign": "The selected campaign: a graph of its domains and links, why each pair is linked (weights add up to 3 or more), searches that find more of its infrastructure, and its history.",
+  "Shared on Bluesky": "Candidate domains that public Bluesky posts linked to, directly or through a URL shortener. Start Bluesky in the top bar to watch the public feed.",
+  "Who shared it": "The rhythm chart has one row per account and time across; shaded stripes mark the same link posted by two accounts within a minute. Accounts are linked as coordinated when that happens at least twice, or they post near-identical text at least twice.",
+  "Sweep indicators": "Paste indicators from someone else's report, defanged or not. FACADE lists which it has seen: as a candidate, an address, a tracking ID, a site icon, a redirect, or a Bluesky share.",
+  "Backtest: domains the DOJ seized from Doppelganger": "How the name screen does on 32 domains seized by the US Justice Department in September 2024, how early their first certificates appeared, and whether they link into campaigns on certificate history alone.",
+  "Screen names": "Try the name screen on any names: each line of evidence, its points, and what it imitates. 15 or more passes to triage.",
+  "Log": "Technical messages from the collector and triage, newest last.",
+};
+document.querySelectorAll(".pane-head h2").forEach(h => {
+  const text = HELP[h.textContent];
+  if (!text) return;
+  const btn = el("button", { class: "help-btn", title: "What is this?", "aria-label": `What is ${h.textContent}?` }, "?");
+  btn.setAttribute("aria-label", `What is ${h.textContent}?`);
+  btn.onclick = ev => {
+    ev.stopPropagation();
+    document.querySelectorAll(".help-pop").forEach(p => p.remove());
+    const r = btn.getBoundingClientRect();
+    const pop = el("div", { class: "help-pop", role: "note" }, el("b", {}, h.textContent), el("div", {}, text));
+    pop.style.top = `${r.bottom + 4}px`;
+    pop.style.left = `${Math.max(8, Math.min(r.right - 340, innerWidth - 348))}px`;
+    document.body.append(pop);
+  };
+  h.parentElement.append(btn);
+});
+document.addEventListener("click", ev => { if (!ev.target.closest(".help-pop")) document.querySelectorAll(".help-pop").forEach(p => p.remove()); });
+document.addEventListener("keydown", ev => { if (ev.key === "Escape") document.querySelectorAll(".help-pop").forEach(p => p.remove()); });
+
+// ---- hunt and the command bar
+async function sweep(text) {
+  const res = await api("/api/sweep", { text });
+  const seen = res.filter(r => r.matches.length).length;
+  $("#hunt-sum").textContent = `${res.length} indicators · ${seen} seen by FACADE · ${res.length - seen} not seen`;
+  $("#hunt-rows").replaceChildren(...res.flatMap(r => (r.matches.length ? r.matches : [null]).map((m, i) => el("tr", {},
+    el("td", { class: "mono" }, i ? "" : r.value), el("td", { class: "dim" }, i ? "" : r.kind),
+    el("td", { class: m ? "" : "dim" }, m ? m.why : "not seen"),
+    el("td", { class: "mono" }, m ? el("a", { href: "#", onclick: ev => { ev.preventDefault(); m.spread ? openSpread({ domain: m.domain }, m.domain) : openCandidate(m.domain); } }, m.domain) : ""),
+    el("td", {}, m && m.stage ? el("span", { class: "stage " + m.stage }, m.stage) : ""),
+    el("td", { class: "num" }, m && m.score != null ? m.score : ""),
+    el("td", { class: "mono" }, m && m.campaign ? el("a", { href: "#", onclick: ev => { ev.preventDefault(); openCampaign(m.campaign); } }, m.campaign) : "")))));
+  return res;
+}
+$("#hunt-run").onclick = () => sweep($("#hunt-in").value);
+
+$("#cmd").addEventListener("keydown", async ev => {
+  if (ev.key !== "Enter") return;
+  const q = $("#cmd").value.trim();
+  if (!q) return;
+  if (/^FCD-\d{4}-\d+$/i.test(q)) return openCampaign(q.toUpperCase());
+  const res = await sweep(q);
+  const cands = [...new Set(res.flatMap(r => r.matches.filter(m => !m.spread).map(m => m.domain)))];
+  if (cands.length === 1) return openCandidate(cands[0]);
+  $("#hunt-in").value = q; showTab("v-hunt");  // several matches or none: show them
+});
+document.addEventListener("keydown", ev => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") { ev.preventDefault(); $("#cmd").focus(); $("#cmd").select(); }
+});
 
 // ---- backtest
 $("#bt-run").onclick = async () => {

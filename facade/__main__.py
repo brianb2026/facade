@@ -53,6 +53,11 @@ def main(argv=None) -> int:
     sh = sub.add_parser("shares", help="who shared a domain or campaign, and coordination between them (JSON)")
     sh.add_argument("target", nargs="?", help="a domain or campaign ID; omit for a list of shared domains")
     sh.add_argument("--db", default="facade.db")
+    sw = sub.add_parser("sweep", help="what FACADE has seen of indicators from a report (a file, or stdin); JSON lines")
+    sw.add_argument("file", nargs="?", type=Path)
+    sw.add_argument("--db", default="facade.db")
+    dk = sub.add_parser("desktop", help="open the dashboard in its own window (needs: uv sync --extra desktop)")
+    dk.add_argument("--db", default="facade.db")
     ap = sub.add_parser("app", help="open the dashboard in your browser (runs until Ctrl+C)")
     ap.add_argument("--db", default="facade.db")
     ap.add_argument("--port", type=int, default=8080)
@@ -134,6 +139,19 @@ def main(argv=None) -> int:
             detail = campaigns.campaign_detail(db, a.target) if a.target.upper().startswith("FCD-") else None
             domains = [m["registrable"] for m in detail["members"]] if detail else [a.target.lower()]
             print(json.dumps(spread.spread_report(db, domains), indent=1, ensure_ascii=False))
+    elif a.cmd == "sweep":
+        from . import hunt
+        text = a.file.read_text(encoding="utf-8", errors="replace") if a.file else sys.stdin.read()
+        for r in hunt.sweep(store.connect(a.db), text):
+            print(json.dumps(r, ensure_ascii=False))
+    elif a.cmd == "desktop":
+        try:
+            import webview  # noqa: F401
+        except ImportError:
+            print("The desktop window needs pywebview: run `uv sync --extra desktop` (or use `facade app` for the browser).")
+            return 1
+        from .app import desktop
+        desktop(a.db)
     elif a.cmd == "app":
         from .app import serve
         serve(a.db, a.port, open_browser=not a.no_browser)
