@@ -163,19 +163,25 @@ async def fetch(session, url: str, referer: str | None = None) -> Page:
     headers = {"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9,de;q=0.8,fr;q=0.7"}
     if referer:
         headers["Referer"] = referer
+    # ssl=False: only HTML is read and nothing in it is trusted; fake sites often have broken certificate chains
     try:
-        async with session.get(url, headers=headers, max_redirects=10) as resp:
+        async with session.get(url, headers=headers, max_redirects=10, ssl=False) as resp:
             page.status = resp.status
             page.chain = [str(h.url) for h in resp.history] + [str(resp.url)]
             page.final_url = str(resp.url)
             raw = await resp.content.read(MAX_BYTES)
             parse(page, raw.decode(resp.charset or "utf-8", errors="replace"))
-        icon_url = urljoin(page.final_url, page.icon_href or "/favicon.ico")
-        async with session.get(icon_url, headers=headers) as resp:
-            if resp.status == 200:
-                page.icon = hashlib.sha256(await resp.content.read(MAX_BYTES)).hexdigest()
     except Exception as e:  # unreachable sites are common; record why and move on
         page.error = f"{type(e).__name__}: {e}"[:200]
+        return page
+    icon_url = urljoin(page.final_url, page.icon_href or "/favicon.ico")
+    if icon_url.startswith("http"):  # pages often set href="data:," to have no icon
+        try:  # a missing icon must not fail a page that loaded
+            async with session.get(icon_url, headers=headers, ssl=False) as resp:
+                if resp.status == 200:
+                    page.icon = hashlib.sha256(await resp.content.read(MAX_BYTES)).hexdigest()
+        except Exception:
+            pass
     return page
 
 

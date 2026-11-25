@@ -60,7 +60,7 @@ async def contacts(session, member: dict) -> dict[str, str]:
     if real.endswith(".gov"):
         with open(DATA / "dotgov-federal.csv", newline="", encoding="utf-8") as f:
             out.update({"outlet": r["Security contact email"] for r in csv.DictReader(f)
-                        if r["Domain name"].lower() == real and r["Security contact email"].strip()})
+                        if r["Domain name"].lower() == real and r["Security contact email"].strip() not in ("", "(blank)")})
     else:
         try:  # the real outlet is legitimate, so its security.txt is fetched directly
             async with session.get(f"https://{real}/.well-known/security.txt") as resp:
@@ -100,7 +100,7 @@ def message(target: str, member: dict) -> str:
 
 
 async def check(session, domain: str) -> tuple[bool, str]:
-    """(still up, why): a registry hold or no address means the site is down. The site itself is never visited."""
+    """(still up, why): a registry hold, a seizure or no address means the site is down. The site itself is never visited."""
     try:
         data = await _json(session, await enrich.rdap_url(session, domain))
     except Exception:
@@ -108,6 +108,9 @@ async def check(session, domain: str) -> tuple[bool, str]:
     status = {s.lower() for s in (data or {}).get("status", [])}
     if status & HOLD:
         return False, "registry hold (" + ", ".join(sorted(status & HOLD)) + ")"
+    seized = [ns for ns in await enrich.dns(session, domain, "NS", retries=1) if "seized" in ns]
+    if seized:  # seized domains still resolve, to a banner, e.g. ns1.fbi.seized.gov
+        return False, f"seized (name servers moved to {seized[0]})"
     if not await enrich.dns(session, domain, "A", retries=1):
         return False, "no longer resolves"
     return True, "resolves"

@@ -55,3 +55,27 @@ def test_takedown_is_timed_from_the_first_report(tmp_path, monkeypatch):
     assert s["hours_to_takedown"] == 6.5 and disclose.due(db) == []
     disclose.record_check(db, "irs-gov.top", False, why)             # still down: keeps the first down time
     assert disclose.status(db, "irs-gov.top")["takedown"]["down_at"] == "2026-11-25 14:30:00"
+
+
+def test_seized_domain_counts_as_down_even_though_it_resolves(monkeypatch):
+    async def no_hold(session, url):
+        return {"status": ["server delete prohibited"]}
+
+    async def fake_url(session, domain):
+        return "https://rdap.example/x"
+
+    async def fake_dns(session, name, rtype, retries=0):
+        return ["ns1.fbi.seized.gov", "ns2.fbi.seized.gov"] if rtype == "NS" else ["172.67.219.213"]
+    monkeypatch.setattr(disclose, "_json", no_hold)
+    monkeypatch.setattr(enrich, "rdap_url", fake_url)
+    monkeypatch.setattr(enrich, "dns", fake_dns)
+    assert asyncio.run(disclose.check(None, "50statesoflie.media")) == (False, "seized (name servers moved to ns1.fbi.seized.gov)")
+
+
+def test_blank_cisa_contact_is_skipped(monkeypatch):
+    async def nothing(session, url):
+        return None
+    monkeypatch.setattr(disclose, "_json", nothing)
+    monkeypatch.setattr(enrich, "rdap_url", nothing)
+    m = {**member(), "evidence": [{**EV[0], "real": "arc.gov"}], "details": {}}
+    assert "outlet" not in asyncio.run(disclose.contacts(None, m))   # arc.gov's contact is "(blank)" in CISA's list

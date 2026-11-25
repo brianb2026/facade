@@ -1,5 +1,7 @@
 import asyncio
 
+import aiohttp
+
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
@@ -125,3 +127,21 @@ def test_triage_end_to_end(tmp_path, monkeypatch):
     assert store.set_verdict(db, "lemonde.ltd", "confirmed")
     p = store.precision(db)
     assert p["stages"] == {"analyst": 1} and p["precision"] == 1.0
+
+
+def test_fetch_survives_a_data_icon_and_records_http_errors():
+    async def page(req):
+        return web.Response(text='<html><head><link rel="icon" href="data:,"><title>t</title></head><body>hi</body></html>',
+                            content_type="text/html")
+
+    async def go():
+        app = web.Application()
+        app.router.add_get("/", page)
+        app.router.add_get("/gone", lambda r: web.Response(status=404))
+        async with TestServer(app) as srv, aiohttp.ClientSession() as s:
+            ok = await pages.fetch(s, str(srv.make_url("/")))
+            gone = await pages.fetch(s, str(srv.make_url("/gone")))
+        return ok, gone
+    ok, gone = asyncio.run(go())
+    assert ok.error == "" and ok.title == "t" and ok.icon == ""
+    assert gone.error == "" and gone.status == 404

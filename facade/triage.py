@@ -131,7 +131,7 @@ class Triage:
         stage, total, ev = score(cand, info, real_ns, self.fetching, direct, social, ref)
         page = social or direct
         details = {**info, "final_url": page.final_url if page else None, "chain": page.chain if page else [],
-                   "title": page.title if page else None, "error": page.error if page else None,
+                   "title": page.title if page else None, "error": (page.error or (f"HTTP {page.status}" if page.status >= 400 else None)) if page else None,
                    "icon": page.icon if page else None, "trackers": page.trackers if page else [],
                    "template": page.template if page else None}
         store.save_triage(self.db, reg, stage, total, ev, details)
