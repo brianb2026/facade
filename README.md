@@ -2,7 +2,7 @@
 
 Finds fake copies of news outlets and government sites as they are set up, from Certificate Transparency logs and new domain registrations.
 
-**Status: phase 3 (campaigns).** The collector follows every current CT log (classic RFC 6962 and tiled [static-ct-api](https://c2sp.org/static-ct-api) logs), screens each certificate's names and stores candidates in SQLite. Triage checks DNS, registration (RDAP) and hosting network, fetches the page twice (direct, and as a visitor from Facebook) through a proxy, compares it with the real outlet's page, and gives a total score. Campaigns then link candidates that share rare infrastructure. Social media watching (phase 4) comes next.
+**Status: phase 4 (spread).** The collector follows every current CT log (classic RFC 6962 and tiled [static-ct-api](https://c2sp.org/static-ct-api) logs), screens each certificate's names and stores candidates in SQLite. Triage checks DNS, registration (RDAP) and hosting network, fetches the page twice (direct, and as a visitor from Facebook) through a proxy, compares it with the real outlet's page, and gives a total score. Campaigns link candidates that share rare infrastructure. The Bluesky watcher finds public posts linking to candidates and scores coordination between the accounts that share them. Reports and disclosure (phase 6) come next; Telegram, Meta's Ad Library and Mastodon wait for accounts.
 
 ### Dashboard
 
@@ -106,6 +106,23 @@ Values on more than 10% of candidates (or 25) are ignored, and so are big CDNs, 
 - Now (renewal days count only when most of them coincide): **the control group forms 0 links**, and 3 of 31 seized domains link into one campaign: bild.work, sueddeutsche.co and tagesspiegel.co (first certificate the same day, renewals together).
 
 More batches are visible by eye (domains whose first certificate came the same day), but one shared day is deliberately not enough evidence alone. Certificate history alone cannot meet the design's target of recovering the set from three seeds; that needs the hosting, name-server and tracker data FACADE now records for live sites.
+
+### Spread: who shares the sites
+
+```bash
+uv run python -m facade spread                    # watch Bluesky (runs until Ctrl+C; resumes where it stopped)
+uv run python -m facade shares                    # domains that were shared, with post and account counts
+uv run python -m facade shares lemonde.ltd        # posts, accounts and coordination for a domain
+uv run python -m facade shares FCD-2026-001       # the same for a whole campaign
+```
+
+The watcher reads Bluesky's public Jetstream feed (no account needed; about 45 posts a second, 9 with links) and keeps every post that links to a candidate domain, in its text or a link card, including quote posts. Links through URL shorteners (bit.ly, buff.ly, dlvr.it and others) are expanded by asking the shortener where they lead; the target site is never requested. For each account that shares one, its public profile is looked up: handle, creation date, followers.
+
+**Coordination.** Two accounts are linked when they post the same link within 60 seconds of each other at least twice, or post near-identical text at least twice. Accounts created within a week of each other strengthen the link, and accounts under 30 days old at their first share are flagged. Linked accounts form a sharing network. The dashboard's **Spread** tab draws a rhythm chart: one row per account, time across, and shaded stripes where accounts posted the same link within a minute.
+
+Only public posts that link to candidates are stored, with the minimum needed to analyse them. Telegram, Meta's Ad Library and Mastodon need your own accounts (Mastodon's big instances now require sign-in even for public timelines) and are not connected yet.
+
+**Calibration on real traffic.** A 25-minute run on 25 Nov 2026 watched 20 major news sites (legitimate traffic only) in a throwaway database, deleted afterwards: 371 posts from 292 accounts, all profiles looked up. The first rule flagged one pair: two people who shared the same article with the text a site's share button fills in (headline plus link), four seconds apart. That pattern is common, since 54 of the 371 posts (15%) just repeated the headline, so near-identical text now has to repeat, like co-sharing. After that change: **0 of 292 accounts flagged.** Detection is tested on synthetic coordinated traffic only; no real campaign's sharing has been captured yet.
 
 ## How the name screen scores
 

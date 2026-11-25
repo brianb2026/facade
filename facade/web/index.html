@@ -69,12 +69,16 @@ pre { margin: 0; padding: 6px 8px; font: 11px/1.4 var(--mono); white-space: pre-
 .statusbar > span { border: 1px solid #C4C4C4; border-right-color: #FAFAFA; border-bottom-color: #FAFAFA; padding: 0 6px; }
 .statusbar b { font: 400 11px var(--mono); color: var(--text); }
 .empty { padding: 16px; color: var(--dim); }
+table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* detail panes: long names wrap, numbers and dates stay whole */
 .banner { padding: 6px 8px; background: #FFFFE8; border-bottom: 1px solid #D8D8B8; }
 .feed { list-style: none; margin: 0; padding: 0; font-size: 12px; }
 .feed li { display: grid; grid-template-columns: 62px 64px 1fr; gap: 6px; padding: 2px 8px; border-bottom: 1px solid var(--line); }
 .feed .k { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--dim); }
 .feed li.hit { background: #FBEDEC; } .feed li.hit .k, .feed li.error .k, .feed li.error { color: var(--critical); }
 .feed li.triage .k { color: var(--accent); }
+.feed li.share .k { color: #6B3FA0; }
+#spread-detail { width: 560px; flex: none; }
+@media (max-width: 1100px) { #spread-detail { width: 440px; } }
 .feed li.new { animation: flash 1.2s ease-out; }
 @keyframes flash { from { background: var(--select); } }
 @media (prefers-reduced-motion: reduce) { .feed li.new { animation: none; } }
@@ -86,7 +90,7 @@ pre { margin: 0; padding: 6px 8px; font: 11px/1.4 var(--mono); white-space: pre-
 .ok { color: var(--ok); }
 #camp-detail { width: 520px; flex: none; }
 @media (max-width: 1100px) { #camp-detail { width: 420px; } }
-@media (max-width: 900px) { .view.on { flex-direction: column; } #detail, #camp-detail { width: auto; } }
+@media (max-width: 900px) { .view.on { flex-direction: column; } #detail, #camp-detail, #spread-detail { width: auto; } }
 </style>
 </head>
 <body>
@@ -101,6 +105,10 @@ pre { margin: 0; padding: 6px 8px; font: 11px/1.4 var(--mono); white-space: pre-
     <button class="tb" id="t-btn">Start</button>
     <label class="dim"><input type="checkbox" id="direct"> fetch suspect pages directly (shows your IP)</label>
     <span id="t-text" class="dim"></span>
+    <span class="sep"></span>
+    <span class="dot" id="b-dot"></span><b>Bluesky</b>
+    <button class="tb" id="b-btn">Start</button>
+    <span id="b-text" class="dim">stopped</span>
   </div>
   <div class="bar" style="padding-top:0">
     <b>Proxy</b>
@@ -113,6 +121,7 @@ pre { margin: 0; padding: 6px 8px; font: 11px/1.4 var(--mono); white-space: pre-
     <button class="tab on" data-view="v-live">Live</button>
     <button class="tab" data-view="v-cands">Candidates</button>
     <button class="tab" data-view="v-camps">Campaigns</button>
+    <button class="tab" data-view="v-spread">Spread</button>
     <button class="tab" data-view="v-backtest">Backtest</button>
     <button class="tab" data-view="v-screen">Screen names</button>
     <button class="tab" data-view="v-log">Log</button>
@@ -123,7 +132,7 @@ pre { margin: 0; padding: 6px 8px; font: 11px/1.4 var(--mono); white-space: pre-
   <section class="view on" id="v-live">
     <div class="pane" style="flex:1.4">
       <div class="pane-head"><h2>What FACADE is doing</h2><span class="dim">newest first · hits, triage steps and errors as they happen</span></div>
-      <div class="banner dim">FACADE reads Certificate Transparency logs and checks the domains it finds. Watching Bluesky, Telegram and other social media is phase 4 and not built yet.</div>
+      <div class="banner dim">FACADE reads Certificate Transparency logs, checks the domains it finds, and (with Bluesky started) watches Bluesky's public feed for posts linking to them. Telegram, Meta's Ad Library and Mastodon need your own accounts and are not connected yet.</div>
       <div class="scroll"><ul class="feed" id="feed"></ul><div class="empty" id="feed-empty">Nothing yet. Start the collector and triage above.</div></div>
     </div>
     <div class="col" style="flex:1">
@@ -179,6 +188,21 @@ pre { margin: 0; padding: 6px 8px; font: 11px/1.4 var(--mono); white-space: pre-
     </div>
   </section>
 
+  <section class="view" id="v-spread">
+    <div class="pane" style="flex:1">
+      <div class="pane-head"><h2>Shared on Bluesky</h2><span class="dim mono" id="spread-count"></span>
+        <span class="dim">public posts linking to candidate domains</span></div>
+      <div class="scroll">
+        <table><thead><tr><th>Domain</th><th>Posts</th><th>Accounts</th><th>First</th><th>Last</th><th>Campaign</th></tr></thead><tbody id="spread-rows"></tbody></table>
+        <div class="empty" id="spread-empty">No posts yet. Start Bluesky above: every public post that links to a candidate domain, directly or through a URL shortener, appears here.</div>
+      </div>
+    </div>
+    <div class="pane" id="spread-detail">
+      <div class="pane-head"><h2>Who shared it</h2></div>
+      <div class="scroll"><div class="detail-body" id="spread-body"><div class="dim">Select a domain.</div></div></div>
+    </div>
+  </section>
+
   <section class="view" id="v-backtest">
     <div class="pane" style="flex:1">
       <div class="pane-head"><h2>Backtest: domains the DOJ seized from Doppelganger</h2><button class="tb primary" id="bt-run">Run</button><span class="dim" id="bt-sum"></span></div>
@@ -218,6 +242,8 @@ example.com</textarea></div>
   <span>Candidate hits: <b id="s-cands">0</b></span>
   <span>Errors: <b id="s-errors">0</b></span>
   <span>Proxy: <b id="s-proxy">not set</b></span>
+  <span>Bluesky posts read: <b id="s-bposts">0</b></span>
+  <span>Shares found: <b id="s-bmatch">0</b></span>
 </footer>
 
 <script>
@@ -294,6 +320,13 @@ async function refreshStatus() {
   $("#proxy-banner").textContent = `${waiting} candidate${waiting > 1 ? "s are" : " is"} waiting for a proxy. That stage doesn't finish on its own: ` +
     "turn on Cloudflare WARP in proxy mode (FACADE finds it by itself), or enter a proxy above, then start triage.";
 
+  const b = status.bluesky;
+  $("#b-dot").className = "dot " + (b.error ? "err" : b.running ? "on" : "");
+  $("#b-btn").textContent = b.running ? "Stop" : "Start";
+  $("#b-btn").className = "tb " + (b.running ? "stop" : "primary");
+  $("#b-text").textContent = b.error ? "stopped: " + b.error : b.state;
+  $("#b-text").className = b.error ? "err" : "dim";
+  $("#s-bposts").textContent = b.stats.posts.toLocaleString(); $("#s-bmatch").textContent = b.stats.matches.toLocaleString();
   renderLive(c);
   const sc = $("#log-scroll"), atEnd = sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4;
   $("#log").textContent = status.log.join("\n");
@@ -317,6 +350,7 @@ function renderLive(c) {
   $("#ticker").replaceChildren(...c.recent_names.slice().reverse().map(n => el("li", {}, n)));
 }
 
+$("#b-btn").onclick = () => api(`/api/bluesky/${status?.bluesky.running ? "stop" : "start"}`, {}).then(refreshStatus);
 $("#c-btn").onclick = () => api(`/api/collector/${status?.collector.running ? "stop" : "start"}`, {}).then(refreshStatus);
 $("#t-btn").onclick = () => api(`/api/triage/${status?.triage.running ? "stop" : "start"}`, { direct: $("#direct").checked }).then(refreshStatus);
 $("#proxy").oninput = () => { $("#proxy").dataset.edited = "1"; delete $("#proxy-text").dataset.result; };
@@ -432,7 +466,8 @@ function renderDetail(r) {
       d.final_url || d.error ? kv([["Title", d.title], ["Final URL", d.final_url], ["Redirects", (d.chain || []).length > 1 ? d.chain : null], ["Fetch error", d.error]])
         : el("div", { class: "dim" }, stage === "waiting-for-proxy" ? "Not fetched: set a proxy first." : "Not fetched.")),
     el("div", { class: "section" }, el("h4", {}, "Shares infrastructure with"), related,
-      r.campaign ? el("div", { style: "margin-top:4px" }, "Part of campaign ", el("a", { href: "#", onclick: ev => { ev.preventDefault(); openCampaign(r.campaign); } }, r.campaign)) : null),
+      r.campaign ? el("div", { style: "margin-top:4px" }, "Part of campaign ", el("a", { href: "#", onclick: ev => { ev.preventDefault(); openCampaign(r.campaign); } }, r.campaign)) : null,
+      sharedLine(domain)),
     el("div", { class: "section links" }, el("h4", {}, "Look it up elsewhere (these don't visit the site)"),
       link("crt.sh certificates", `https://crt.sh/?q=${enc}`), link("urlscan.io", `https://urlscan.io/search/#domain:${enc}`),
       link("VirusTotal", `https://www.virustotal.com/gui/domain/${enc}`), link("RDAP", `https://rdap.org/domain/${enc}`)),
@@ -478,8 +513,9 @@ async function openCampaign(id, switchTab = true) {
     el("h3", {}, d.id),
     el("div", { class: "dim" }, `${d.members.length} domains · ${d.edges.length} links`),
     graph(d.members, d.edges),
+    el("div", {}, el("a", { href: "#", onclick: ev => { ev.preventDefault(); openSpread({ campaign: d.id }, `campaign ${d.id}`); } }, "Who shared this campaign's sites on Bluesky")),
     el("div", { class: "section" }, el("h4", {}, "Domains"),
-      el("table", {}, el("tbody", {}, ...d.members.map(m => el("tr", {},
+      el("table", { class: "fit" }, el("tbody", {}, ...d.members.map(m => el("tr", {},
         el("td", { class: "mono" }, el("a", { href: "#", onclick: ev => { ev.preventDefault(); openCandidate(m.registrable); } }, m.registrable)),
         el("td", {}, m.evidence[0].real), el("td", {}, el("span", { class: "stage " + (m.stage || "") }, m.stage || "untriaged")),
         el("td", { class: "num" }, m.total ?? m.score), el("td", {}, m.verdict || "")))))),
@@ -542,6 +578,86 @@ function graph(members, edges) {
   return svg;
 }
 
+// ---- spread
+let shareCounts = [];
+async function refreshShares() {
+  shareCounts = await api("/api/shares");
+  $("#spread-count").textContent = `${shareCounts.length} domains`;
+  $("#spread-empty").hidden = shareCounts.length > 0;
+  $("#spread-rows").replaceChildren(...shareCounts.map(r => el("tr", { onclick: () => openSpread({ domain: r.registrable }, r.registrable) },
+    el("td", { class: "mono" }, r.registrable), el("td", { class: "num" }, r.posts), el("td", { class: "num" }, r.accounts),
+    el("td", { class: "mono" }, r.first.slice(0, 16).replace("T", " ")), el("td", { class: "mono" }, r.last.slice(0, 16).replace("T", " ")),
+    el("td", { class: "mono" }, r.campaign || ""))));
+}
+function sharedLine(domain) {
+  const r = shareCounts.find(x => x.registrable === domain);
+  return r ? el("div", { style: "margin-top:4px" }, `Shared on Bluesky: ${r.posts} post${r.posts > 1 ? "s" : ""} by ${r.accounts} account${r.accounts > 1 ? "s" : ""} `,
+    el("a", { href: "#", onclick: ev => { ev.preventDefault(); openSpread({ domain }, domain); } }, "see who")) : null;
+}
+
+async function openSpread(query, label) {
+  showTab("v-spread");
+  const r = await api("/api/spread?" + new URLSearchParams(query));
+  const name = a => r.accounts[a]?.handle ? "@" + r.accounts[a].handle : a.slice(0, 20) + "…";
+  const inNet = new Set(r.networks.flat());
+  const profile = a => `https://bsky.app/profile/${encodeURIComponent(r.accounts[a]?.handle || a)}`;
+  const postLink = p => { const [, , did, , rkey] = p.post_id.split("/"); return `https://bsky.app/profile/${encodeURIComponent(did)}/post/${encodeURIComponent(rkey)}`; };
+  const accounts = [...new Set(r.posts.map(p => p.account))];
+  $("#spread-body").replaceChildren(
+    el("h3", {}, label),
+    el("div", { class: "dim" }, `${r.posts.length} posts by ${accounts.length} accounts · ${r.networks.length} coordinated network${r.networks.length === 1 ? "" : "s"}`),
+    rhythm(r.posts, name, inNet),
+    el("div", { class: "section" }, el("h4", {}, "Coordinated networks"),
+      r.networks.length ? el("div", {}, ...r.networks.map((n, i) => el("div", {}, `Network ${i + 1}: `, ...n.flatMap((a, j) => [j ? ", " : "", el("a", { href: profile(a), target: "_blank", rel: "noopener noreferrer" }, name(a))]))))
+        : el("div", { class: "dim" }, `None: no two accounts posted the same link within a minute of each other at least twice, or with near-identical text.`),
+      ...r.edges.map(e => el("div", { style: "margin-top:4px" }, el("div", { class: "mono" }, `${name(e.a)} — ${name(e.b)}`),
+        el("ul", { style: "margin:0; padding-left:18px" }, ...e.why.map(w => el("li", {}, w)))))),
+    el("div", { class: "section" }, el("h4", {}, "Accounts"),
+      el("table", { class: "fit" }, el("thead", {}, el("tr", {}, ...["Account", "Created", "Followers", "Posts here", ""].map(h => el("th", {}, h)))),
+        el("tbody", {}, ...accounts.map(a => { const acc = r.accounts[a] || {}, sig = r.signals[a] || {};
+          return el("tr", {}, el("td", { class: "mono" }, el("a", { href: profile(a), target: "_blank", rel: "noopener noreferrer" }, name(a))),
+            el("td", { class: "mono" }, (acc.created_at || "").slice(0, 10)), el("td", { class: "num" }, acc.followers ?? ""),
+            el("td", { class: "num" }, r.posts.filter(p => p.account === a).length),
+            el("td", { class: sig.new_account ? "hot" : "dim" }, sig.new_account ? `new account (${sig.age_days} days old)` : inNet.has(a) ? "in a network" : "")); })))),
+    el("div", { class: "section" }, el("h4", {}, "Posts"),
+      ...r.posts.slice().reverse().slice(0, 200).map(p => el("div", { style: "margin-bottom:6px" },
+        el("div", {}, el("span", { class: "mono dim" }, p.seen_at.slice(0, 19).replace("T", " ")), " ",
+          el("a", { href: postLink(p), target: "_blank", rel: "noopener noreferrer" }, name(p.account))),
+        el("div", {}, p.text), el("div", { class: "mono dim", style: "overflow-wrap:anywhere" }, p.url)))));
+}
+
+// Rhythm: one row per account, time across. Accounts posting the same link together line up as stripes.
+function rhythm(posts, name, inNet) {
+  const NS = "http://www.w3.org/2000/svg";
+  const accounts = [...new Set(posts.map(p => p.account))].slice(0, 40);
+  const W = 500, left = 130, row = 14, H = Math.max(accounts.length * row + 24, 40);
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("width", "100%");
+  svg.style.background = "#FAFAFA"; svg.style.border = "1px solid var(--line)";
+  if (!posts.length) return svg;
+  const ts = posts.map(p => Date.parse(p.seen_at)), t0 = Math.min(...ts), t1 = Math.max(...ts, t0 + 60000);
+  const x = t => left + 4 + (W - left - 12) * (t - t0) / (t1 - t0);
+  const add = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v)); if (text != null) e.textContent = text; svg.append(e); return e; };
+  // shade moments when two or more accounts posted the same link within a minute
+  const byUrl = {}; posts.forEach(p => (byUrl[p.url] ||= []).push(p));
+  for (const ps of Object.values(byUrl)) {
+    ps.sort((a, b) => Date.parse(a.seen_at) - Date.parse(b.seen_at));
+    for (let i = 1; i < ps.length; i++) {
+      const a = Date.parse(ps[i - 1].seen_at), b = Date.parse(ps[i].seen_at);
+      if (b - a <= 60000 && ps[i].account !== ps[i - 1].account) add("rect", { x: x(a) - 2, y: 2, width: Math.max(x(b) - x(a) + 4, 4), height: H - 22, fill: "#F3D9D6" });
+    }
+  }
+  accounts.forEach((a, i) => {
+    const y = 8 + i * row;
+    add("text", { x: left - 6, y: y + 4, "text-anchor": "end", "font-size": 9, "font-family": "ui-monospace, Menlo, monospace", fill: "#333" }, name(a).slice(0, 22));
+    add("line", { x1: left, x2: W - 4, y1: y, y2: y, stroke: "#E4E4E4" });
+    posts.filter(p => p.account === a).forEach(p => add("rect", { x: x(Date.parse(p.seen_at)) - 1, y: y - 4, width: 3, height: 8, fill: inNet.has(a) ? "#B3261E" : "#1F3F6E" }));
+  });
+  add("text", { x: left, y: H - 6, "font-size": 9, fill: "#555" }, new Date(t0).toISOString().slice(0, 16).replace("T", " "));
+  add("text", { x: W - 4, y: H - 6, "font-size": 9, fill: "#555", "text-anchor": "end" }, new Date(t1).toISOString().slice(0, 16).replace("T", " ") + " UTC");
+  return svg;
+}
+
 // ---- backtest
 $("#bt-run").onclick = async () => {
   $("#bt-sum").textContent = "running…";
@@ -568,7 +684,8 @@ $("#sc-run").onclick = async () => {
     el("td", { class: "dim" }, r.evidence.map(e => `${e.points}: ${e.why}`).join(" · ")))));
 };
 
-refreshStatus(); refreshCandidates(); refreshCampaigns();
+refreshStatus(); refreshShares().then(refreshCandidates); refreshCampaigns();
+setInterval(refreshShares, 5000);
 setInterval(refreshStatus, 2000);
 setInterval(refreshCandidates, 4000);
 </script>

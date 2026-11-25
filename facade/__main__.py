@@ -47,6 +47,12 @@ def main(argv=None) -> int:
     cs = sub.add_parser("campaigns", help="list campaigns, or show one with its links and hunting queries")
     cs.add_argument("id", nargs="?")
     cs.add_argument("--db", default="facade.db")
+    sp = sub.add_parser("spread", help="watch Bluesky for posts linking to candidates (runs until Ctrl+C)")
+    sp.add_argument("--db", default="facade.db")
+    sp.add_argument("--watch", nargs="*", default=[], help="extra domains to watch, e.g. for a test run")
+    sh = sub.add_parser("shares", help="who shared a domain or campaign, and coordination between them (JSON)")
+    sh.add_argument("target", nargs="?", help="a domain or campaign ID; omit for a list of shared domains")
+    sh.add_argument("--db", default="facade.db")
     ap = sub.add_parser("app", help="open the dashboard in your browser (runs until Ctrl+C)")
     ap.add_argument("--db", default="facade.db")
     ap.add_argument("--port", type=int, default=8080)
@@ -111,6 +117,23 @@ def main(argv=None) -> int:
         else:
             for c in campaigns.campaign_list(db):
                 print(json.dumps(c, ensure_ascii=False))
+    elif a.cmd == "spread":
+        from .spread import Bluesky
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+        try:
+            asyncio.run(Bluesky(store.connect(a.db), set(a.watch)).run())
+        except KeyboardInterrupt:
+            pass
+    elif a.cmd == "shares":
+        from . import campaigns, spread
+        db = store.connect(a.db)
+        if not a.target:
+            for r in store.share_counts(db):
+                print(json.dumps(r))
+        else:
+            detail = campaigns.campaign_detail(db, a.target) if a.target.upper().startswith("FCD-") else None
+            domains = [m["registrable"] for m in detail["members"]] if detail else [a.target.lower()]
+            print(json.dumps(spread.spread_report(db, domains), indent=1, ensure_ascii=False))
     elif a.cmd == "app":
         from .app import serve
         serve(a.db, a.port, open_browser=not a.no_browser)

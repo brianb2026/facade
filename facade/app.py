@@ -11,7 +11,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import activity, backtest, campaigns, pages, store
+from . import activity, backtest, campaigns, pages, spread, store
 from .collector import Collector
 from .names import Screen
 from .triage import Triage
@@ -47,6 +47,7 @@ class Dashboard:
         self.screen = Screen()
         self.collector = Collector(self.db, self.screen)
         self.triage = Triage(self.db, proxy=store.get_setting(self.db, "proxy"))
+        self.bluesky = spread.Bluesky(self.db)
         self.log = log
         self.tasks: dict[str, asyncio.Task] = {}
         self.errors: dict[str, str] = {}
@@ -74,7 +75,8 @@ class Dashboard:
         if name == "triage":
             self.triage.direct = direct
             activity.add("triage", "started" + (" (fetching suspect pages directly)" if direct and not self.triage.proxy else ""))
-        self.background(name, self.collector.run() if name == "collector" else self.triage.run())
+        runs = {"collector": self.collector.run, "triage": self.triage.run, "bluesky": self.bluesky.run}
+        self.background(name, runs[name]())
 
     def stop(self, name: str) -> None:
         if self.running(name):
@@ -106,6 +108,8 @@ class Dashboard:
             "triage": {"running": self.running("triage"), "error": self.errors.get("triage"),
                        "direct": self.triage.direct, "state": self.triage.state},
             "proxy": {"url": _hide_login(self.triage.proxy), "saved": saved, "source": self.triage.proxy_source},
+            "bluesky": {"running": self.running("bluesky"), "error": self.errors.get("bluesky"),
+                        "state": self.bluesky.state if self.running("bluesky") else "stopped", "stats": self.bluesky.stats},
             "precision": store.precision(self.db),
             "activity": activity.recent(150),
             "log": list(self.log.lines)[-80:],
@@ -130,7 +134,7 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
 
     async def control(req):
         name, action = req.match_info["name"], req.match_info["action"]
-        if name not in ("collector", "triage") or action not in ("start", "stop"):
+        if name not in ("collector", "triage", "bluesky") or action not in ("start", "stop"):
             raise web.HTTPNotFound()
         body = await req.json() if req.can_read_body else {}
         d.start(name, bool(body.get("direct"))) if action == "start" else d.stop(name)
@@ -206,6 +210,20 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
         activity.add("triage", f"regrouped: {s['in_campaigns']} domains in {s['campaigns']} campaigns ({s['links']} links)")
         return web.json_response(s)
 
+    async def shares(_):
+        return web.json_response(store.share_counts(d.db))
+
+    async def spread_report(req):
+        q = req.query
+        if q.get("campaign"):
+            detail = campaigns.campaign_detail(d.db, q["campaign"])
+            domains = [m["registrable"] for m in detail["members"]] if detail else []
+        else:
+            domains = [x for x in q.get("domain", "").lower().split(",") if x]
+        if not domains:
+            raise web.HTTPNotFound(text="no such domain or campaign")
+        return web.json_response(spread.spread_report(d.db, domains))
+
     async def cleanup(_):
         for name in list(d.tasks):
             d.stop(name)
@@ -216,6 +234,8 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
     app.router.add_post("/api/proxy/check", check_proxy)  # before the generic /api/{name}/{action}
     app.router.add_get("/api/related", related)
     app.router.add_post("/api/recheck", recheck)
+    app.router.add_get("/api/shares", shares)
+    app.router.add_get("/api/spread", spread_report)
     app.router.add_get("/api/campaigns", campaign_list)
     app.router.add_get("/api/campaign", campaign)
     app.router.add_post("/api/cluster", cluster)

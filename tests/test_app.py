@@ -127,3 +127,19 @@ def test_dashboard_refuses_cross_site_and_other_hosts(tmp_path, monkeypatch):
         assert (await c.get("/api/status", headers={"Host": "evil.example"})).status == 403  # DNS rebinding
         assert not (await (await c.get("/api/status")).json())["collector"]["running"]
     run(tmp_path, monkeypatch, check)
+
+
+def test_bluesky_control_and_spread_endpoints(tmp_path, monkeypatch):
+    async def fake_bsky(self):  # no network in tests
+        await asyncio.sleep(3600)
+    monkeypatch.setattr(facade_app.spread.Bluesky, "run", fake_bsky)
+
+    async def check(c):
+        s = await (await c.post("/api/bluesky/start", json={}, headers=POST)).json()
+        assert s["bluesky"]["running"]
+        await c.post("/api/bluesky/stop", json={}, headers=POST)
+        assert await (await c.get("/api/shares")).json() == []
+        r = await (await c.get("/api/spread", params={"domain": "lemonde.ltd"})).json()
+        assert r["posts"] == [] and r["networks"] == []
+        assert (await c.get("/api/spread")).status == 404
+    run(tmp_path, monkeypatch, check)

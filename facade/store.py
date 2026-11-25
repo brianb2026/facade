@@ -37,6 +37,21 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS campaigns (id TEXT PRIMARY KEY, created TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active');
 CREATE TABLE IF NOT EXISTS campaign_members (registrable TEXT PRIMARY KEY, campaign TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS campaign_events (at TEXT NOT NULL, campaign TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS posts (
+    post_id    TEXT PRIMARY KEY,   -- at://did/app.bsky.feed.post/rkey
+    platform   TEXT NOT NULL,
+    account    TEXT NOT NULL,      -- Bluesky DID
+    url        TEXT NOT NULL,      -- the link, after expanding shorteners
+    registrable TEXT NOT NULL,
+    text       TEXT NOT NULL,
+    created_at TEXT NOT NULL,      -- what the post says
+    seen_at    TEXT NOT NULL       -- when it reached the public feed
+);
+CREATE INDEX IF NOT EXISTS posts_by_domain ON posts(registrable, seen_at);
+CREATE TABLE IF NOT EXISTS accounts (
+    account TEXT PRIMARY KEY, platform TEXT NOT NULL, handle TEXT NOT NULL, display_name TEXT NOT NULL,
+    created_at TEXT, followers INTEGER, follows INTEGER, posts INTEGER, fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS campaign_edges (a TEXT NOT NULL, b TEXT NOT NULL, weight REAL NOT NULL,
                                            shared TEXT NOT NULL, PRIMARY KEY (a, b));
 """
@@ -162,3 +177,45 @@ def precision(db) -> dict:
     yes, no = labeled.get("confirmed", 0), labeled.get("false-positive", 0)
     return {"stages": stages, "confirmed": yes, "false_positive": no,
             "precision": yes / (yes + no) if yes + no else None}
+
+
+def add_post(db, platform, post_id, account, url, registrable, text, created_at, seen_at) -> bool:
+    """Stores a public post that links to a candidate; True when it is new."""
+    cur = db.execute("INSERT OR IGNORE INTO posts VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     (post_id, platform, account, url, registrable, text, created_at, seen_at))
+    db.commit()
+    return cur.rowcount == 1
+
+
+def account_handle(db, account: str) -> str | None:
+    row = db.execute("SELECT handle FROM accounts WHERE account = ?", (account,)).fetchone()
+    return row[0] if row else None
+
+
+def add_account(db, platform, account, handle, display_name, created_at, followers, follows, posts) -> None:
+    db.execute("INSERT OR REPLACE INTO accounts (account, platform, handle, display_name, created_at, followers, follows, posts) "
+               "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (account, platform, handle, display_name, created_at, followers, follows, posts))
+
+
+def posts_for(db, domains: list[str], limit: int = 5000) -> list[dict]:
+    marks = ",".join("?" * len(domains))
+    rows = db.execute(f"SELECT p.*, a.handle FROM posts p LEFT JOIN accounts a USING (account) "
+                      f"WHERE p.registrable IN ({marks}) ORDER BY p.seen_at LIMIT ?", (*domains, limit))
+    return [dict(r) for r in rows]
+
+
+def accounts_for(db, ids) -> dict[str, dict]:
+    ids = list(ids)
+    if not ids:
+        return {}
+    rows = db.execute(f"SELECT * FROM accounts WHERE account IN ({','.join('?' * len(ids))})", ids)
+    return {r["account"]: dict(r) for r in rows}
+
+
+def share_counts(db) -> list[dict]:
+    """Domains with posts: how many posts and accounts, newest first."""
+    rows = db.execute("""SELECT p.registrable, count(*) AS posts, count(DISTINCT p.account) AS accounts,
+                                min(p.seen_at) AS first, max(p.seen_at) AS last, m.campaign
+                         FROM posts p LEFT JOIN campaign_members m USING (registrable)
+                         GROUP BY p.registrable ORDER BY last DESC""")
+    return [dict(r) for r in rows]
