@@ -71,6 +71,8 @@ def test_recluster_end_to_end(tmp_path):
     assert any(q["query"] == '"12345678"' for q in d["queries"]) and any("hash:" in q["query"] for q in d["queries"])
     assert store.candidates(db, registrable="lemonde.ltd")[0]["campaign"] == c["id"]
     assert campaigns.recluster(db)["campaigns"] == 1 and campaigns.campaign_list(db)[0]["id"] == c["id"]  # stable
+    store.set_verdict(db, "lemonde.agency", "false-positive")
+    assert campaigns.recluster(db)["campaigns"] == 0                                       # ruled out: no campaign
 
 
 def test_parking_and_shared_dns_do_not_link():
@@ -83,6 +85,10 @@ def test_parking_and_shared_dns_do_not_link():
         row("n2.top", ns=["blue.foundationdns.com", "blue.foundationdns.net"]),                   # Cloudflare enterprise
         {**row("k1.top", ips=["203.0.113.40"], ns=["a.x", "b.x"]), "stage": "parked"},
         {**row("k2.top", ips=["203.0.113.40"], ns=["a.x", "b.x"]), "stage": "parked"},            # parked pages
+        {**row("i1.top", icon="ab" * 32), "stage": "parked"},
+        {**row("i2.top", icon="ab" * 32), "stage": "parked"},                                     # parking page's icon
+        row("d1.top", ns=["ns1.dyna-ns.net", "ns2.dyna-ns.net"]),
+        row("d2.top", ns=["ns1.dyna-ns.net", "ns2.dyna-ns.net"]),                                 # Dynadot default
     ]
     assert campaigns.link_graph(rows)[0] == {}
 

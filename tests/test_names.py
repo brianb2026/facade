@@ -55,6 +55,8 @@ def test_flags_impersonations(screen, name, imitates, why):
     # and gov-tech names that start with "gov"
     "focus-studienteilnehmer.de", "fast-forward-sales.com", "spiegel-der-gesundheit.at", "www.developpeur.fr.nf",
     "s01vl9919311.fr.net", "bonline.nl", "online.yt", "govcapital.com", "govrec.app", "gov-go.com",
+    # third round: Microsoft's security proxy, and another country's site that starts like a watched one
+    "nws.noaa.gov.mcas-gov.ms", "admin-mcas-df.ms", "websitebuilder.service.justice.gov.uk.example.com",
 ])
 def test_leaves_alone(screen, name):
     assert screen.check(name)["score"] < PASS_SCORE

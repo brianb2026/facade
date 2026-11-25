@@ -17,7 +17,7 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like 
 SOCIAL_REFERER = "https://www.facebook.com/"
 MAX_BYTES = 2_000_000
 PARKED = re.compile(r"domain (is|may be) for sale|\.\w+ is for sale|buy this domain|parked (free|domain)|"
-                    r"this domain is parked|sedoparking|afternic|hugedomains|dan\.com|domain parking", re.I)
+                    r"this domain is parked|sedoparking|afternic|hugedomains|dan\.com|domain parking|domain (auction|reserved)", re.I)
 # Tracking and ad IDs: the same ID on two sites means the same account runs both.
 TRACKERS = [
     ("ga", re.compile(r"\b(UA-\d{4,10}-\d{1,4}|G-[A-Z0-9]{8,12})\b")),   # Google Analytics

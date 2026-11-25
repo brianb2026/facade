@@ -5,6 +5,7 @@ Every hit is a line of evidence with points, so the score always explains itself
 from __future__ import annotations
 
 import csv
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +16,8 @@ PASS_SCORE = 15  # stage 1 threshold from the design spec
 
 # Offline: use the public suffix snapshot bundled with tldextract, never fetch it.
 _extract = tldextract.TLDExtract(suffix_list_urls=())
+# Security proxies that rewrite every site to <site>.<suffix>: Microsoft Defender for Cloud Apps (mcas.ms and variants).
+PROXIES = re.compile(r"(admin-)?mcas(-gov)?(-df)?\.ms")
 
 # shortcut: a hand-picked subset of Unicode TR39 confusables; load the full confusables.txt in phase 1.
 _CONFUSABLES = str.maketrans({
@@ -122,8 +125,8 @@ class Screen:
         ext = _extract(domain)
         registrable = ext.top_domain_under_public_suffix
         result = {"domain": domain, "registrable": registrable, "score": 0, "evidence": []}
-        if not ext.suffix or registrable in self.owned:
-            return result  # not a public domain, or the outlet's own
+        if not ext.suffix or registrable in self.owned or PROXIES.fullmatch(registrable):
+            return result  # not a public domain, the outlet's own, or a security proxy's copy
 
         label = ext.domain
         flat = label.replace("-", "")
@@ -174,7 +177,8 @@ class Screen:
         for i in range(len(subs)):
             for k in (2, 3):
                 key = self.owned.get(".".join(subs[i:i + k])) if i + k <= len(subs) else None
-                if key:
+                # justice.gov.uk.example.com holds justice.gov.uk, not justice.gov
+                if key and _extract(".".join(subs[i:])).top_domain_under_public_suffix == ".".join(subs[i:i + k]):
                     hit(key, 20, "real domain used as a subdomain of an unrelated domain")
 
         for points, why, t in sorted(hits.values(), key=lambda h: -h[0]):

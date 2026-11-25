@@ -47,7 +47,8 @@ PARKING_NETS = [ipaddress.ip_network(n) for n in (
 )]
 SHARED_NS = ("domaincontrol.com", "registrar-servers.com", "foundationdns.", "awsdns-", "azure-dns.",
              "googledomains.com", "dns-parking.com", "parkingcrew.net", "bodis.com", "sedoparking.com", "above.com",
-             "wixdns.net", "squarespacedns.com", "name-services.com", "dnsowl.com", "afternic.com", "fabulous.com")
+             "wixdns.net", "squarespacedns.com", "name-services.com", "dnsowl.com", "afternic.com", "fabulous.com",
+             "dyna-ns.net", "worldnic.com", "rzone.de")  # the last three: Dynadot, Network Solutions and STRATO defaults
 WHY = {
     "cert": "on the same certificate (crt.sh {v})", "tracker": "same tracking ID {v}", "redirect": "both go through {v}", "ip": "same address {v}",
     "ns": "same name servers {v}", "template": "same page template", "icon": "same site icon",
@@ -77,7 +78,7 @@ def features(row: dict) -> set[tuple[str, str]]:
             out.add(("regday", f"{d['registrar']}, {d['registered']}"))
     out.update(("tracker", t) for t in d.get("trackers") or [])
     for key in ("icon", "template"):
-        if d.get(key):
+        if d.get(key) and row.get("stage") != "parked":  # a parking page's icon is shared by every domain it parks
             out.add((key, d[key]))
     hops = {_extract(u).top_domain_under_public_suffix for u in d.get("chain") or []} - {row["registrable"], ""}
     out.update(("redirect", h) for h in hops)
@@ -182,7 +183,8 @@ def assign_ids(groups: list[set[str]], old: dict[str, str], created: dict[str, s
 def recluster(db) -> dict:
     """Rebuilds links and campaigns from every triaged candidate. Returns a short summary."""
     from . import store
-    rows = [r for r in store.candidates(db, limit=1_000_000) if r["details"] and r["stage"] != "owned"]
+    rows = [r for r in store.candidates(db, limit=1_000_000)
+            if r["details"] and r["stage"] != "owned" and r["verdict"] != "false-positive"]  # an analyst ruled it out
     edges, feats = link_graph(rows)
     groups = components(feats, edges)
     old = dict(db.execute("SELECT registrable, campaign FROM campaign_members"))
