@@ -11,12 +11,14 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import activity, backtest, campaigns, hunt, pages, spread, store
+from . import activity, backtest, campaigns, disclose, exports, hunt, pages, report, spread, store
 from .collector import Collector
 from .names import Screen
 from .triage import Triage
 
 WEB = Path(__file__).parent / "web"
+REPORTS = Path.cwd() / "reports"   # exports land here (git ignores it: live indicators stay private until disclosed)
+CHECK_EVERY = 3600                 # seconds between takedown checks of reported domains
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 
 
@@ -228,6 +230,91 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
             raise web.HTTPNotFound(text="no such domain or campaign")
         return web.json_response(spread.spread_report(d.db, domains))
 
+    async def get_report(req):
+        r = report.load(d.db, req.query.get("target", ""))
+        if not r:
+            raise web.HTTPNotFound(text="no such campaign or candidate")
+        return web.json_response(r)
+
+    async def save_report(req):
+        body = await req.json()
+        target, md = str(body.get("target", "")), str(body.get("markdown", ""))[:2_000_000]
+        if not report.gather(d.db, target):
+            raise web.HTTPNotFound(text="no such campaign or candidate")
+        report.save(d.db, target, md)
+        return web.json_response({"ok": True})
+
+    async def fresh_draft(req):
+        g = report.gather(d.db, str((await req.json()).get("target", "")))
+        if not g:
+            raise web.HTTPNotFound(text="no such campaign or candidate")
+        return web.json_response({"markdown": report.draft(g)})
+
+    async def export_report(req):
+        try:
+            out = exports.export_all(d.db, str((await req.json()).get("target", "")), REPORTS)
+        except KeyError:
+            raise web.HTTPNotFound(text="no such campaign or candidate")
+        activity.add("triage", f"exported report files to {out['folder']}")
+        return web.json_response(out)
+
+    async def open_folder(req):
+        folder = (REPORTS / str((await req.json()).get("target", ""))).resolve()
+        if REPORTS.resolve() not in folder.parents or not folder.is_dir():
+            raise web.HTTPNotFound(text="export the files first")
+        import subprocess
+        subprocess.run(["open", str(folder)], check=False)  # macOS Finder
+        return web.json_response({"ok": True})
+
+    async def disclosure(req):
+        g = report.gather(d.db, req.query.get("target", ""))
+        if not g:
+            raise web.HTTPNotFound(text="no such campaign or candidate")
+        out = []
+        async with Triage.session() as session:
+            for m in g["members"]:
+                if not disclose.status(d.db, m["registrable"])["contacts"]:
+                    disclose.save_contacts(d.db, m["registrable"], await disclose.contacts(session, m))
+                s = disclose.status(d.db, m["registrable"])
+                out.append({"domain": m["registrable"], **s,
+                            "messages": {c["target"]: disclose.message(c["target"], m)
+                                         for c in s["contacts"] if c["target"] != "safebrowsing"}})
+        return web.json_response(out)
+
+    async def disclosure_sent(req):
+        body = await req.json()
+        if not disclose.mark_sent(d.db, str(body.get("domain", "")).lower(), str(body.get("target", ""))):
+            raise web.HTTPBadRequest(text="unknown contact, or already marked sent")
+        activity.add("triage", f"{body['domain']}: report to the {body['target']} marked sent")
+        return web.json_response({"ok": True})
+
+    async def disclosure_check(req):
+        g = report.gather(d.db, str((await req.json()).get("target", "")))
+        if not g:
+            raise web.HTTPNotFound(text="no such campaign or candidate")
+        async with Triage.session() as session:
+            for m in g["members"]:
+                disclose.record_check(d.db, m["registrable"], *await disclose.check(session, m["registrable"]))
+        return web.json_response({"ok": True})
+
+    async def watch_takedowns():
+        """Hourly: is each reported domain still up? Says so in the Live feed when one goes down."""
+        while True:
+            try:
+                async with Triage.session() as session:
+                    for dom in disclose.due(d.db):
+                        up, why = await disclose.check(session, dom)
+                        disclose.record_check(d.db, dom, up, why)
+                        if not up:
+                            h = disclose.status(d.db, dom)["hours_to_takedown"]
+                            activity.add("triage", f"{dom} is down ({why})" + (f", {h} hours after it was reported" if h is not None else ""))
+            except Exception as e:  # a failed check is retried next hour
+                activity.add("error", f"takedown check: {type(e).__name__}: {e}"[:200])
+            await asyncio.sleep(CHECK_EVERY)
+
+    async def startup(_):
+        d.background("takedown-watch", watch_takedowns())
+
     async def cleanup(_):
         for name in list(d.tasks):
             d.stop(name)
@@ -239,6 +326,14 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
     app.router.add_get("/api/related", related)
     app.router.add_post("/api/recheck", recheck)
     app.router.add_post("/api/sweep", sweep)
+    app.router.add_get("/api/report", get_report)
+    app.router.add_post("/api/report", save_report)
+    app.router.add_post("/api/report/draft", fresh_draft)
+    app.router.add_post("/api/report/export", export_report)
+    app.router.add_post("/api/report/open", open_folder)
+    app.router.add_get("/api/disclosure", disclosure)
+    app.router.add_post("/api/disclosure/sent", disclosure_sent)
+    app.router.add_post("/api/disclosure/check", disclosure_check)
     app.router.add_get("/api/shares", shares)
     app.router.add_get("/api/spread", spread_report)
     app.router.add_get("/api/campaigns", campaign_list)
@@ -250,6 +345,7 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
     app.router.add_get("/api/screen", screen)
     app.router.add_get("/api/backtest", run_backtest)
     app.router.add_get("/api/backtest/campaigns", run_campaign_backtest)
+    app.on_startup.append(startup)
     app.on_cleanup.append(cleanup)
     return app
 

@@ -84,6 +84,10 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
 .feed li.triage .k { color: var(--accent); }
 .feed li.share .k { color: #6B3FA0; }
 #spread-detail { width: 560px; flex: none; }
+#disc-pane { width: 460px; flex: none; }
+@media (max-width: 1100px) { #disc-pane { width: 380px; } }
+#rep-text { flex: 1; width: 100%; min-height: 300px; resize: none; border: 0; padding: 10px; font: 12px/1.5 var(--mono); }
+.contact { border-top: 1px solid var(--line); padding: 6px 0; display: grid; gap: 3px; }
 @media (max-width: 1100px) { #spread-detail { width: 440px; } }
 .feed li.new { animation: flash 1.2s ease-out; }
 @keyframes flash { from { background: var(--select); } }
@@ -96,7 +100,7 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
 .ok { color: var(--ok); }
 #camp-detail { width: 520px; flex: none; }
 @media (max-width: 1100px) { #camp-detail { width: 420px; } }
-@media (max-width: 900px) { .view.on { flex-direction: column; } #detail, #camp-detail, #spread-detail { width: auto; } }
+@media (max-width: 900px) { .view.on { flex-direction: column; } #detail, #camp-detail, #spread-detail, #disc-pane { width: auto; } }
 </style>
 </head>
 <body>
@@ -133,6 +137,7 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
     <button class="tab" data-view="v-camps">Campaigns</button>
     <button class="tab" data-view="v-spread">Spread</button>
     <button class="tab" data-view="v-hunt">Hunt</button>
+    <button class="tab" data-view="v-report">Report</button>
     <button class="tab" data-view="v-backtest">Backtest</button>
     <button class="tab" data-view="v-screen">Screen names</button>
     <button class="tab" data-view="v-log">Log</button>
@@ -220,6 +225,20 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
         <span class="dim" id="hunt-sum">paste indicators from a report: domains, URLs, addresses, tracking IDs, icon hashes; defanged is fine</span></div>
       <div style="padding:8px"><textarea id="hunt-in" rows="5" aria-label="Indicators to sweep" placeholder="hxxps://lemonde[.]ltd/article, 203.0.113[.]5, UA-1234567-1"></textarea></div>
       <div class="scroll"><table><thead><tr><th>Indicator</th><th>Kind</th><th>Seen as</th><th>Domain</th><th>Stage</th><th>Score</th><th>Campaign</th></tr></thead><tbody id="hunt-rows"></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="view" id="v-report">
+    <div class="pane" style="flex:1">
+      <div class="pane-head"><h2>Report</h2><span class="mono" id="rep-target">none open</span>
+        <button class="tb primary" id="rep-save">Save</button><button class="tb" id="rep-draft">Fresh draft</button>
+        <button class="tb" id="rep-export">Export files</button><button class="tb" id="rep-open">Open folder</button>
+        <span class="dim" id="rep-msg">open one from a campaign or candidate: “Write report”</span></div>
+      <textarea id="rep-text" aria-label="Report text (Markdown)" spellcheck="true"></textarea>
+    </div>
+    <div class="pane" id="disc-pane">
+      <div class="pane-head"><h2>Disclosure</h2><button class="tb" id="disc-check">Check now</button><span class="dim" id="disc-msg"></span></div>
+      <div class="scroll"><div class="detail-body" id="disc-body"><div class="dim">Open a report to see who to notify.</div></div></div>
     </div>
   </section>
 
@@ -487,7 +506,9 @@ function renderDetail(r) {
         : el("div", { class: "dim" }, stage === "waiting-for-proxy" ? "Not fetched: set a proxy first." : "Not fetched.")),
     el("div", { class: "section" }, el("h4", {}, "Shares infrastructure with"), related,
       r.campaign ? el("div", { style: "margin-top:4px" }, "Part of campaign ", el("a", { href: "#", onclick: ev => { ev.preventDefault(); openCampaign(r.campaign); } }, r.campaign)) : null,
-      sharedLine(domain)),
+      sharedLine(domain),
+      el("div", { style: "margin-top:4px" }, el("a", { href: "#", onclick: ev => { ev.preventDefault(); openReport(r.campaign || domain); } },
+        r.campaign ? `Write report for ${r.campaign}` : "Write report for this domain"))),
     el("div", { class: "section links" }, el("h4", {}, "Look it up elsewhere (these don't visit the site)"),
       link("crt.sh certificates", `https://crt.sh/?q=${enc}`), link("urlscan.io", `https://urlscan.io/search/#domain:${enc}`),
       link("VirusTotal", `https://www.virustotal.com/gui/domain/${enc}`), link("RDAP", `https://rdap.org/domain/${enc}`)),
@@ -533,7 +554,8 @@ async function openCampaign(id, switchTab = true) {
     el("h3", {}, d.id),
     el("div", { class: "dim" }, `${d.members.length} domains · ${d.edges.length} links`),
     graph(d.members, d.edges),
-    el("div", {}, el("a", { href: "#", onclick: ev => { ev.preventDefault(); openSpread({ campaign: d.id }, `campaign ${d.id}`); } }, "Who shared this campaign's sites on Bluesky")),
+    el("div", {}, el("a", { href: "#", onclick: ev => { ev.preventDefault(); openSpread({ campaign: d.id }, `campaign ${d.id}`); } }, "Who shared this campaign's sites on Bluesky"),
+      " · ", el("a", { href: "#", onclick: ev => { ev.preventDefault(); openReport(d.id); } }, "Write report")),
     el("div", { class: "section" }, el("h4", {}, "Domains"),
       el("table", { class: "fit" }, el("tbody", {}, ...d.members.map(m => el("tr", {},
         el("td", { class: "mono" }, el("a", { href: "#", onclick: ev => { ev.preventDefault(); openCandidate(m.registrable); } }, m.registrable)),
@@ -678,6 +700,77 @@ function rhythm(posts, name, inNet) {
   return svg;
 }
 
+// ---- report and disclosure
+const rep = { target: null, saved: "" };
+const repMsg = (t, cls = "dim") => { $("#rep-msg").textContent = t; $("#rep-msg").className = cls; };
+async function openReport(target) {
+  showTab("v-report");
+  const r = await api("/api/report?" + new URLSearchParams({ target }));
+  rep.target = r.target; rep.saved = r.saved ? r.markdown : "";
+  $("#rep-target").textContent = r.target;
+  $("#rep-text").value = r.markdown;
+  repMsg(r.saved ? `saved ${r.updated} UTC` : "a fresh draft: edit it, then Save. Review every judgment before sharing.");
+  loadDisclosure();
+}
+$("#rep-save").onclick = async () => {
+  if (!rep.target) return;
+  await api("/api/report", { target: rep.target, markdown: $("#rep-text").value });
+  rep.saved = $("#rep-text").value; repMsg("saved");
+};
+let draftArmed = false;
+$("#rep-draft").onclick = async () => {
+  if (!rep.target) return;
+  if ($("#rep-text").value !== rep.saved && !draftArmed) {  // confirm in the page: alert() does not work everywhere
+    draftArmed = true; $("#rep-draft").textContent = "Replace my edits?"; repMsg("click again to replace the text with a fresh draft", "err");
+    setTimeout(() => { draftArmed = false; $("#rep-draft").textContent = "Fresh draft"; }, 5000);
+    return;
+  }
+  draftArmed = false; $("#rep-draft").textContent = "Fresh draft";
+  $("#rep-text").value = (await api("/api/report/draft", { target: rep.target })).markdown;
+  repMsg("fresh draft from the current evidence (not saved yet)");
+};
+$("#rep-export").onclick = async () => {
+  if (!rep.target) return;
+  if ($("#rep-text").value !== rep.saved) await $("#rep-save").onclick();
+  const out = await api("/api/report/export", { target: rep.target });
+  repMsg(`wrote ${out.files.join(", ")} to ${out.folder}`);
+};
+$("#rep-open").onclick = () => rep.target && api("/api/report/open", { target: rep.target }).catch(e => repMsg(e.message, "err"));
+
+const TARGETS = { registrar: "Registrar abuse desk", host: "Hosting provider abuse desk", outlet: "The impersonated outlet or agency", safebrowsing: "Google Safe Browsing" };
+async function loadDisclosure() {
+  $("#disc-msg").textContent = "looking up contacts…";
+  const rows = await api("/api/disclosure?" + new URLSearchParams({ target: rep.target }));
+  $("#disc-msg").textContent = "FACADE never sends anything: copy each message, send it yourself, then mark it sent.";
+  const copy = (text, note) => navigator.clipboard.writeText(text).then(() => note.textContent = "copied").catch(() => note.textContent = "select the text to copy");
+  $("#disc-body").replaceChildren(...rows.map(r => {
+    const t = r.takedown;
+    const state = !t ? "not checked yet" : t.up ? `still up (checked ${t.checked_at} UTC)` : `down since ${t.down_at} UTC: ${t.reason}`;
+    return el("div", { class: "section" },
+      el("h3", {}, r.domain.replace(/\./g, "[.]")),
+      el("div", { class: t && !t.up ? "ok" : "dim" }, state, r.hours_to_takedown != null ? ` · taken down ${r.hours_to_takedown} hours after the first report` : ""),
+      ...r.contacts.map(c => {
+        const note = el("span", { class: "dim" });
+        const msg = r.messages[c.target];
+        return el("div", { class: "contact" },
+          el("div", {}, el("b", {}, TARGETS[c.target] || c.target), " ", el("span", { class: c.status === "sent" ? "ok" : "dim" }, c.status === "sent" ? `sent ${c.sent_at} UTC` : "not sent")),
+          c.target === "safebrowsing" ? el("div", {}, el("a", { href: c.contact, target: "_blank", rel: "noopener noreferrer" }, "Open Google's report form"))
+                                      : el("div", { class: "mono", style: "overflow-wrap:anywhere" }, c.contact),
+          el("div", {},
+            msg ? el("button", { class: "tb", onclick: () => copy(msg, note) }, "Copy message") : null, " ",
+            c.status !== "sent" ? el("button", { class: "tb", onclick: () => api("/api/disclosure/sent", { domain: r.domain, target: c.target }).then(loadDisclosure) }, "Mark sent") : null,
+            " ", note));
+      }),
+      r.contacts.length ? null : el("div", { class: "dim" }, "No contacts found."));
+  }));
+}
+$("#disc-check").onclick = async () => {
+  if (!rep.target) return;
+  $("#disc-msg").textContent = "checking…";
+  await api("/api/disclosure/check", { target: rep.target });
+  loadDisclosure();
+};
+
 // ---- ? help on every pane
 const HELP = {
   "What FACADE is doing": "Everything happening right now, newest first: hits (a new certificate whose name looks like a watched outlet), each triage step, Bluesky shares, and errors such as a log rate-limiting FACADE.",
@@ -693,6 +786,8 @@ const HELP = {
   "Backtest: domains the DOJ seized from Doppelganger": "How the name screen does on 32 domains seized by the US Justice Department in September 2024, how early their first certificates appeared, and whether they link into campaigns on certificate history alone.",
   "Screen names": "Try the name screen on any names: each line of evidence, its points, and what it imitates. 15 or more passes to triage.",
   "Log": "Technical messages from the collector and triage, newest last.",
+  "Report": "A finished-intelligence draft built from the evidence: bottom line up front, key judgments with stated confidence, alternative explanations, evidence, tactics (DISARM and ATT&CK), defanged indicators and gaps. Edit it, Save, and review every judgment before sharing. Export files writes the report with STIX 2.1, MISP, CSV and a DNS blocklist.",
+  "Disclosure": "Who to tell about each domain: the registrar's and host's abuse desks, the impersonated outlet, and Google Safe Browsing. FACADE prepares each message; you send it and mark it sent. Reported domains are checked hourly, without visiting them, and the time to takedown is recorded.",
 };
 document.querySelectorAll(".pane-head h2").forEach(h => {
   const text = HELP[h.textContent];

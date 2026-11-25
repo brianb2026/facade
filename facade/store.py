@@ -52,6 +52,16 @@ CREATE TABLE IF NOT EXISTS accounts (
     account TEXT PRIMARY KEY, platform TEXT NOT NULL, handle TEXT NOT NULL, display_name TEXT NOT NULL,
     created_at TEXT, followers INTEGER, follows INTEGER, posts INTEGER, fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS reports (target TEXT PRIMARY KEY, markdown TEXT NOT NULL,
+                                    updated TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS disclosures (
+    registrable TEXT NOT NULL, target TEXT NOT NULL,   -- registrar, host, outlet, safebrowsing
+    contact TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'prepared', sent_at TEXT,
+    PRIMARY KEY (registrable, target)
+);
+CREATE TABLE IF NOT EXISTS takedowns (
+    registrable TEXT PRIMARY KEY, checked_at TEXT NOT NULL, up INTEGER NOT NULL, down_at TEXT, reason TEXT
+);
 CREATE TABLE IF NOT EXISTS campaign_edges (a TEXT NOT NULL, b TEXT NOT NULL, weight REAL NOT NULL,
                                            shared TEXT NOT NULL, PRIMARY KEY (a, b));
 """

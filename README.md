@@ -2,7 +2,7 @@
 
 Finds fake copies of news outlets and government sites as they are set up, from Certificate Transparency logs and new domain registrations.
 
-**Status: phase 5 (analyst app).** The collector follows every current CT log (classic RFC 6962 and tiled [static-ct-api](https://c2sp.org/static-ct-api) logs), screens each certificate's names and stores candidates in SQLite. Triage checks DNS, registration (RDAP) and hosting network, fetches the page twice (direct, and as a visitor from Facebook) through a proxy, compares it with the real outlet's page, and gives a total score. Campaigns link candidates that share rare infrastructure. The Bluesky watcher finds public posts linking to candidates and scores coordination between the accounts that share them. Everything runs from a desktop window or the browser dashboard. Reports and disclosure (phase 6) come next; Telegram, Meta's Ad Library and Mastodon wait for accounts.
+**Status: phase 6 (report and disclose).** The collector follows every current CT log (classic RFC 6962 and tiled [static-ct-api](https://c2sp.org/static-ct-api) logs), screens each certificate's names and stores candidates in SQLite. Triage checks DNS, registration (RDAP) and hosting network, fetches the page twice (direct, and as a visitor from Facebook) through a proxy, compares it with the real outlet's page, and gives a total score. Campaigns link candidates that share rare infrastructure. The Bluesky watcher finds public posts linking to candidates and scores coordination between the accounts that share them. Each campaign or domain becomes an editable intelligence report with STIX, MISP, CSV and blocklist exports, and a disclosure tracker times takedowns. Everything runs from a desktop window or the browser dashboard; Telegram, Meta's Ad Library and Mastodon wait for accounts.
 
 ### Desktop app and dashboard
 
@@ -132,6 +132,24 @@ The watcher reads Bluesky's public Jetstream feed (no account needed; about 45 p
 Only public posts that link to candidates are stored, with the minimum needed to analyse them. Telegram, Meta's Ad Library and Mastodon need your own accounts (Mastodon's big instances now require sign-in even for public timelines) and are not connected yet.
 
 **Calibration on real traffic.** A 25-minute run on 25 Nov 2026 watched 20 major news sites (legitimate traffic only) in a throwaway database, deleted afterwards: 371 posts from 292 accounts, all profiles looked up. The first rule flagged one pair: two people who shared the same article with the text a site's share button fills in (headline plus link), four seconds apart. That pattern is common, since 54 of the 371 posts (15%) just repeated the headline, so near-identical text now has to repeat, like co-sharing. After that change: **0 of 292 accounts flagged.** Detection is tested on synthetic coordinated traffic only; no real campaign's sharing has been captured yet.
+
+### Reports and disclosure
+
+```bash
+uv run python -m facade report FCD-2026-001            # the saved report, else a fresh draft (Markdown)
+uv run python -m facade report FCD-2026-001 --export   # also write it with STIX, MISP, CSV and a blocklist to reports/
+uv run python -m facade report lemonde.ltd             # a single domain works too
+```
+
+In the app, **Write report** on a campaign or candidate opens the **Report** tab. The draft follows finished-intelligence form: bottom line up front; key judgments in the US intelligence community's estimative language (ICD 203) with a stated confidence derived from the evidence (analyst verdicts, scores, how the domains are linked, coordinated sharing); alternative explanations; evidence (domains, why they scored, why they are linked, timeline, spread); tactics; defanged indicators; gaps; method. It is marked TLP:AMBER and DRAFT until you change it, and never attributes the activity to a named actor. Edit it in place and Save; **Fresh draft** rebuilds it from current evidence (asking before replacing unsaved edits).
+
+Tactics are listed only when their evidence is present, with IDs checked against the [DISARM framework](https://github.com/DISARMFoundation/DISARMframeworks) and MITRE ATT&CK: T0098.001 Create Inauthentic News Sites, T0097.202 News Outlet Persona, T0143.003 Impersonated Persona, T0149.003 Lookalike Domain, T0149.004 Redirecting Domain Asset, T0119 Cross-Posting, T0150.008 Bulk Created Asset; T1583.001 Acquire Infrastructure: Domains, T1608.005 Stage Capabilities: Link Target, T1585.001 Establish Accounts: Social Media Accounts.
+
+**Export files** writes to `reports/<campaign or domain>/` (git ignores it, so live indicators stay private until disclosed): `report.md`, `stix.json` (STIX 2.1, validated in the tests with the official `stix2` library, stable IDs), `misp.json` (a MISP event), `indicators.csv` (defanged) and `blocklist.rpz` (a DNS response-policy zone). Every live domain, address and URL is defanged everywhere in the report and CSV; CDN and parking addresses are left out of the indicators so a blocklist can't hit innocent sites.
+
+The **Disclosure** pane finds, for each domain: the registrar's abuse contact (RDAP), the hosting provider's (RDAP for the address), the impersonated outlet's security contact (CISA's list for .gov, `security.txt` for news outlets), and a Google Safe Browsing report link. FACADE drafts each message (defanged, with the evidence) and **never sends anything**: copy it, send it yourself, and press Mark sent. While the app runs, every reported domain is checked hourly without visiting it: a registry hold or no longer resolving counts as down, and the hours from the first report to takedown are recorded and announced in the Live feed.
+
+The design's goal for this phase (one report published, abuse reports sent, takedowns timed) needs a real, confirmed campaign; the tools are ready for it.
 
 ## How the name screen scores
 

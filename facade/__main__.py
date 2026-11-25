@@ -56,6 +56,10 @@ def main(argv=None) -> int:
     sw = sub.add_parser("sweep", help="what FACADE has seen of indicators from a report (a file, or stdin); JSON lines")
     sw.add_argument("file", nargs="?", type=Path)
     sw.add_argument("--db", default="facade.db")
+    rp = sub.add_parser("report", help="print the report for a campaign or domain (the saved one, else a draft)")
+    rp.add_argument("target")
+    rp.add_argument("--export", action="store_true", help="also write report, STIX, MISP, CSV and blocklist to reports/")
+    rp.add_argument("--db", default="facade.db")
     dk = sub.add_parser("desktop", help="open the dashboard in its own window (needs: uv sync --extra desktop)")
     dk.add_argument("--db", default="facade.db")
     ap = sub.add_parser("app", help="open the dashboard in your browser (runs until Ctrl+C)")
@@ -144,6 +148,17 @@ def main(argv=None) -> int:
         text = a.file.read_text(encoding="utf-8", errors="replace") if a.file else sys.stdin.read()
         for r in hunt.sweep(store.connect(a.db), text):
             print(json.dumps(r, ensure_ascii=False))
+    elif a.cmd == "report":
+        from . import exports, report
+        db = store.connect(a.db)
+        r = report.load(db, a.target)
+        if not r:
+            print(f"{a.target}: no such campaign or candidate")
+            return 1
+        print(r["markdown"])
+        if a.export:
+            out = exports.export_all(db, a.target, Path("reports"))
+            print(f"Wrote {', '.join(out['files'])} to {out['folder']}", file=sys.stderr)
     elif a.cmd == "desktop":
         try:
             import webview  # noqa: F401

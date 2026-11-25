@@ -16,7 +16,10 @@ desktop = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = [
+    "pytest>=8",
+    "stix2>=3.0.2",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
