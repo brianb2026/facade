@@ -2,9 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import date
 
+import aiohttp
+
 DOH = "https://cloudflare-dns.com/dns-query"  # DNS over HTTPS, JSON API
+DOH_BACKUP = "https://dns.google/resolve"     # same JSON answers; used for 10 minutes whenever the first stops answering
+_doh_down_until = 0.0
 RDAP = "https://rdap.org/domain/"              # redirects to the registry's RDAP server
 BOOTSTRAP = "https://data.iana.org/rdap/dns.json"  # which RDAP server serves which TLD
 RDAP_PER_HOST = 4                              # lookups at once per registry server
@@ -20,14 +25,27 @@ async def dns(session, name: str, rtype: str, retries: int = 0) -> list[str]:
     """Answers of one type. With retries, a SERVFAIL (often rate limiting upstream) is tried again after a wait."""
     params = {"name": name, "type": rtype}
     for attempt in range(retries + 1):
-        async with session.get(DOH, params=params, headers={"Accept": "application/dns-json"}) as resp:
-            resp.raise_for_status()
-            data = await resp.json(content_type=None)
+        data = await _doh(session, params)
         if data.get("Status") != 2 or attempt == retries:
             break
         await asyncio.sleep(2 ** attempt)
     want = TYPES[rtype]
     return [a["data"].strip('"').rstrip(".").lower() for a in data.get("Answer", []) if a.get("type") == want]
+
+
+async def _doh(session, params: dict) -> dict:
+    global _doh_down_until
+    urls = [DOH, DOH_BACKUP] if time.monotonic() >= _doh_down_until else [DOH_BACKUP]
+    for i, url in enumerate(urls):
+        try:
+            async with session.get(url, params=params, headers={"Accept": "application/dns-json"},
+                                   timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                resp.raise_for_status()
+                return await resp.json(content_type=None)
+        except (aiohttp.ClientConnectionError, asyncio.TimeoutError):
+            if i == len(urls) - 1:
+                raise
+            _doh_down_until = time.monotonic() + 600
 
 
 def parse_rdap(data: dict) -> dict:

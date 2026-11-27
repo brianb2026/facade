@@ -343,7 +343,7 @@ example.com</textarea></div>
 
 <script>
 const $ = s => document.querySelector(s);
-const STAGES = ["analyst", "compared", "waiting-for-proxy", "no-dns", "fetch-failed", "parked", "owned", "established"];
+const STAGES = ["analyst", "compared", "waiting-for-proxy", "no-dns", "fetch-failed", "parked", "unrelated", "owned", "established"];
 const tgt = e => e.real ? `${e.imitates} (${e.real})` : e.imitates;   // "Le Monde (lemonde.fr)", or "a made-up news outlet"
 const VERDICTS = ["new", "investigating", "confirmed", "false-positive"];
 const STAGE_HELP = {
@@ -352,8 +352,9 @@ const STAGE_HELP = {
   "waiting-for-proxy": "DNS, hosting and registration are checked. The page itself is only fetched through a proxy, so it stays here until there is one: turn on Cloudflare WARP in proxy mode (found automatically), enter one in the Proxy box, or tick “fetch suspect pages directly”. Then start triage.",
   "fetch-failed": "The page could not be loaded. Tried again every 6 hours.",
   parked: "A for-sale, parked or empty page. Nothing to compare.",
-  owned: "The outlet's own domain: it uses the outlet's name servers, or every visitor is sent on to the outlet's real site.",
-  established: "A made-up-outlet name, but registered over a year before this certificate: an established site, not a new fake.",
+  owned: "The outlet's own domain: it uses the outlet's name servers or a brand-protection registrar (MarkMonitor, CSC…), or every visitor is sent on to the outlet's real site.",
+  unrelated: "The page is not a news or government site (a shop, a firm, a casino…) and doesn't name the outlet: the name matched by chance.",
+  established: "Registered over a year before this certificate and doesn't copy the real outlet: an established site with a similar name, not a new fake.",
   compared: "Compared with the real outlet; score under 60, so probably unrelated.",
   analyst: "Score 60 or more: looks like an impersonation. Review it and set a verdict.",
 };

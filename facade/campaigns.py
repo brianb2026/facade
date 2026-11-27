@@ -20,7 +20,7 @@ MAX_RARITY = 3.0   # cap on the rarity factor (log of how rare a value is)
 RENEWAL_OVERLAP = 0.5  # share of the smaller domain's renewal days that must coincide to count at all
 MAX_RENEWALS = 1.5     # most that shared renewal days can add to a link
 MIN_MEMBERS = 2
-NO_PAGE = ("parked", "fetch-failed", "no-dns", "waiting-for-proxy", "owned")  # stages whose page isn't the owner's
+NO_PAGE = ("parked", "fetch-failed", "no-dns", "waiting-for-proxy", "owned", "unrelated")  # stages whose page isn't the owner's
 # Free CAs issue millions of certificates a day and big registrars hold millions of names: these alone are coincidence.
 WEAK = {"firstday", "registrar", "asn"}
 MAX_SHARE = 0.10   # a value on more than this share of domains (or 25, if more) says nothing about ownership

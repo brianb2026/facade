@@ -23,7 +23,11 @@ PROXIES = re.compile(r"(admin-)?mcas(-gov)?(-df)?\.ms")
 NEWS_WORDS = ("times", "herald", "chronicle", "gazette", "tribune", "post", "news", "daily", "weekly", "today",
               "journal", "observer", "courier", "dispatch", "reporter", "report", "inquirer", "sentinel", "press",
               "ledger", "monitor", "bulletin", "review", "telegraph", "express", "voice", "insider", "wire", "digest",
-              "standard", "register", "beacon", "examiner", "record", "mirror", "star", "leader", "globe", "eagle")
+              "standard", "register", "beacon", "examiner", "record", "mirror", "star", "leader", "globe", "eagle",
+              # in other languages: Russia's Pravda network (pravda-de.com, news-pravda.com) and Europe's outlet names
+              "pravda", "vesti", "novosti", "izvestia", "zeitung", "nachrichten", "noticias", "nouvelles", "notizie", "novini")
+# Country or language codes as a whole hyphen part (pravda-de, news-fr); ambiguous ones like "it", "in" and "be" are left out
+CODES = set("de fr ru ua uk us pl cz sk hu ro bg rs hr si lt lv ee fi se dk nl es pt gr md ge am az kz ca au nz il tr en".split())
 INVENTED_POINTS = 15  # enough to become a candidate; triage decides on registration age and shared infrastructure
 
 
@@ -138,6 +142,9 @@ class Screen:
 
     def invented(self, label: str) -> str:
         """"dc + weekly" when a name is a place plus news words (thelondonchronicle, dc-weekly, times-of-london)."""
+        parts = label.split("-")
+        if any(p in NEWS_WORDS for p in parts) and any(p in CODES for p in parts):
+            return " + ".join(parts)
         flat = label.replace("-", "").removeprefix("the")
         words, rest = [], flat
         for _ in range(2):  # up to two news words at the end: chicagodailynews

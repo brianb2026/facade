@@ -62,7 +62,33 @@ def test_score_clone_reaches_analyst():
     assert "Cloaked" in whys and "style classes" in whys
     # an unrelated site on the lookalike name stays out of the analyst queue
     other = page("<html><head><title>Bakery</title></head><body class='b'>" + "fresh bread daily " * 50 + "</body></html>")
-    assert triage.score(CAND, INFO, [], True, other, other, page(REAL))[0] == "compared"
+    stage, total, ev = triage.score(CAND, INFO, [], True, other, other, page(REAL))
+    assert (stage, total) == ("unrelated", 10) and "Not a news" in ev[-1]["why"]
+
+
+ARTICLES = "".join(f'<article><time>2026-11-2{i % 9}</time><a href="/politik/minister-lies-about-the-war-{i}.html">h</a></article>'
+                   for i in range(25))
+NEWS = f"<html><head><title>DC Weekly</title></head><body>{ARTICLES}" + "<p>" + "a local story about the city council " * 20 + "</p></body></html>"
+MADE_UP = {"registrable": "dcweekly.org", "score": 15, "first_seen": "2024-06-03T08:00:00+00:00",
+           "evidence": [{"points": 15, "why": "made-up outlet name (dc + weekly)", "imitates": "a made-up news outlet", "kind": "invented", "real": ""}]}
+
+
+def test_news_sites_new_and_full_and_ai_leftovers():
+    news = page(NEWS)
+    assert len(news.news_markers()) == 3 and news.article_links == 25
+    stage, total, ev = triage.score(MADE_UP, INFO, [], True, news, news)
+    assert (stage, total) == ("compared", 15 + 10 + 10 + 10), [e["why"] for e in ev]  # name, new, news site, new and full
+    leftover = page(NEWS.replace("a local story", "As an AI language model, I rewrite this article in a conservative tone. A story"))
+    stage, total, ev = triage.score(MADE_UP, INFO, [], True, leftover, leftover)
+    assert stage == "analyst" and total == 70 and "AI rewriting" in ev[2]["why"]
+
+
+def test_brand_registrar_and_old_different_site():
+    assert triage.score(CAND, {**INFO, "registrar": "CSC Corporate Domains, Inc."}, [], True)[:2] == ("owned", 0)
+    old = {**INFO, "registered": "2010-01-01"}  # an old site of the same name that doesn't copy the outlet
+    stage, total, ev = triage.score(CAND, old, [], True, page(NEWS), page(NEWS), page(REAL))
+    assert (stage, total) == ("established", 0) and "established site" in ev[-1]["why"]
+    assert triage.score(CAND, old, [], True, page(CLONE), page(CLONE), page(REAL))[0] != "established"  # an old domain turned clone
 
 
 def test_triage_end_to_end(tmp_path, monkeypatch):
@@ -194,3 +220,19 @@ def test_slow_pages_are_read_to_the_end():
         async with TestServer(app) as srv, aiohttp.ClientSession() as s:
             return await pages.fetch(s, str(srv.make_url("/")))
     assert asyncio.run(go()).words.count("word") == 20000
+
+
+def test_dns_falls_back_when_the_first_resolver_is_down(monkeypatch):
+    async def doh(req):
+        return web.json_response({"Status": 0, "Answer": [{"type": 1, "data": "203.0.113.5"}]})
+    app = web.Application()
+    app.router.add_get("/resolve", doh)
+
+    async def run():
+        async with TestServer(app) as server, aiohttp.ClientSession() as session:
+            monkeypatch.setattr(enrich, "DOH", "http://127.0.0.1:9/dns-query")  # nothing listens on port 9
+            monkeypatch.setattr(enrich, "DOH_BACKUP", str(server.make_url("/resolve")))
+            monkeypatch.setattr(enrich, "_doh_down_until", 0.0)
+            assert await enrich.dns(session, "x.example", "A") == ["203.0.113.5"]
+            assert enrich._doh_down_until > 0  # the next lookups skip the dead resolver
+    asyncio.run(run())

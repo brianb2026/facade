@@ -73,15 +73,16 @@ Without a proxy, candidates wait in `waiting-for-proxy`; `--direct` fetches from
 | Stage | Meaning | Checked again |
 |---|---|---|
 | no-dns | Does not resolve yet | after 6 hours |
-| owned | Same name servers as the real outlet, or every visit (direct and from Facebook) ends on the outlet's own site | |
-| established | A made-up-outlet name registered over a year before its certificate | |
+| owned | Same name servers as the real outlet, registered through a brand-protection registrar (MarkMonitor, CSC, Com Laude…), or every visit (direct and from Facebook) ends on the outlet's own site | |
+| established | Registered over a year before its certificate and doesn't copy the real outlet's page (or a made-up-outlet name that old) | |
+| unrelated | The page is not a news or government site and doesn't name the outlet: a shop or firm with the same word | |
 | waiting-for-proxy | Resolves; page not fetched because there is no proxy | on the first run with a proxy |
 | fetch-failed | Page could not be loaded | after 6 hours |
 | parked | For-sale, parked or empty page, or one that sends you to a domain marketplace (Sedo, HugeDomains, Atom…) | |
 | compared | Compared with the real outlet; total under 60 | |
 | analyst | Total 60 or more: review it and `label` it | |
 
-The total adds the name score (up to 30), registration shortly before the certificate (6 or 10), likeness to the real outlet's page (up to 35: style classes, page structure, shared text, same icon, outlet name in the title) and behavior (up to 10: cloaking, redirects through other domains). Certificates that also cover a domain the outlet owns are skipped at collection.
+The total adds the name score (up to 30), registration shortly before the certificate (6 or 10), likeness to the real outlet's page (up to 35: style classes, page structure, shared text, same icon, outlet name in the title) and behavior (up to 10: cloaking, redirects through other domains). The page itself counts too: looking like a news site (two of: `<article>` or `<time>` tags, `og:type` article, schema.org news types, ten or more article links) adds 10; a domain under 30 days old that already shows 20 or more articles adds 10; an AI chatbot's instructions or refusal left in the text ("as an AI language model", "rewrite this article in a conservative tone", as CopyCop's sites published) adds 25. A page that is none of news, government or the outlet's name is `unrelated`, and a site registered over a year earlier that doesn't copy the real outlet is `established`. Certificates that also cover a domain the outlet owns are skipped at collection.
 
 Defensive registrations were the biggest source of noise: on 26 Nov 2026 all 6 domains at the analyst stage (bbggov.com/.us/.mobi, abcnews.co, foxnews.pay, fox-news.top) simply forwarded to the real outlet. They are `owned` now; a clone that cloaks (showing Facebook visitors something else) is not, because both visits must end on the outlet's site. Page bodies are read to the end: before 26 Nov a slow page through the proxy could be cut short, which skewed page likeness and icon hashes.
 

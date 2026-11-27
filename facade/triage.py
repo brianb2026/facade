@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 
 import aiohttp
@@ -12,6 +13,16 @@ from .names import Screen
 
 log = logging.getLogger("facade.triage")
 ANALYST_SCORE = 60  # total needed to reach the analyst's queue
+# Brand-protection registrars: companies use them to hold their names; fraudsters never pay for them
+BRAND_REGISTRARS = ("markmonitor", "csc corporate", "corporation service company", "com laude", "safenames", "nameshield",
+                    "lexsynergy", "ip twins", "brandshelter", "authentic web", "corsearch", "comlaude")
+# news words in a title; the broader NEWS_WORDS (globe, star, record…) name other businesses too
+TITLE_NEWS = {"news", "times", "herald", "chronicle", "gazette", "tribune", "daily", "journal", "observer", "courier",
+              "dispatch", "reporter", "inquirer", "sentinel", "telegraph", "newspaper", "nachrichten", "zeitung", "новини", "новости", "noticias", "notizie", "actualité", "actualités",
+                                "nouvelles", "wiadomości", "zprávy", "haber", "nyheter", "uutiset", "ziņas", "pravda", "правда",
+                                "вести", "известия", "breaking", "headlines", "magazine", "magazin", "tv"}
+GOV_WORDS = re.compile(r"\b(government|department|ministry|agency|federal|bureau|administration|official website|"
+                       r"office of|city of|county|state of|gov)\b", re.I)
 
 
 def score(cand: dict, info: dict, real_ns: list[str], fetching: bool,
@@ -29,6 +40,11 @@ def score(cand: dict, info: dict, real_ns: list[str], fetching: bool,
         return done("no-dns")
     if info["ns"] and info["ns"] == real_ns:
         ev.append({"points": -cand["score"], "why": f"Same name servers as {top['real']}: owned by the outlet"})
+        return done("owned")
+    brand = next((b for b in BRAND_REGISTRARS if b in (info.get("registrar") or "").lower()), "")
+    if brand:
+        ev.append({"points": -cand["score"], "why": f"Registered through {info['registrar']}, a brand-protection registrar: "
+                                                     "a company holding its own name, not a fake site"})
         return done("owned")
     age = enrich.days_between(info.get("registered"), cand["first_seen"])
     if top.get("kind") == "invented" and age is not None and age > 365:
@@ -52,6 +68,24 @@ def score(cand: dict, info: dict, real_ns: list[str], fetching: bool,
         ev.append({"points": 0, "why": "Parked or empty page"})
         return done("parked")
 
+    title_words = set(re.findall(r"\w+", page.title.lower()))
+    markers = page.news_markers()
+    news_like = len(markers) >= 2 or (len(markers) == 1 and bool(title_words & TITLE_NEWS))
+    # short outlet names (Time, Bild, RFI) are everyday words or other firms' names, so they prove nothing in a title
+    names_it = len(top["imitates"]) >= 6 and top["imitates"].lower() in page.title.lower()
+    gov_like = top.get("kind") == "gov" and bool(GOV_WORDS.search(page.title + " " + " ".join(page.words[:300])))
+    leftover = page.ai_leftover()
+    if not (news_like or names_it or gov_like or leftover) and len(page.words) >= 50:
+        ev.append({"points": -cand["score"], "why": f"Not a news or government site: “{page.title[:60]}” (no articles, "
+                                                     "no news words in the title, doesn't name the outlet)"})
+        return done("unrelated")
+    if leftover:
+        ev.append({"points": 25, "why": f"AI rewriting instructions left in the text: “{leftover}” (as on CopyCop's sites)"})
+    if news_like:
+        ev.append({"points": 10, "why": "Looks like a news site: " + ", ".join(markers or ["news words in the title"])})
+        if age is not None and 0 <= age <= 30 and page.article_links >= 20:
+            ev.append({"points": 10, "why": f"A domain registered {age} days earlier already shows {page.article_links} articles"})
+
     if ref and not ref.error:
         sim = pages.similarity(page, ref)
         content = [
@@ -67,6 +101,11 @@ def score(cand: dict, info: dict, real_ns: list[str], fetching: bool,
             if pts > 0:
                 ev.append({"points": pts, "why": why})
                 budget -= pts
+        copied = 35 - budget
+        if age is not None and age > 365 and len(ref.words) >= 200 and copied < 10 and not leftover:
+            ev.append({"points": -sum(e["points"] for e in ev),
+                       "why": f"Registered {age // 365} years earlier and doesn't copy {top['real']}: a different, established site"})
+            return done("established")
 
     behavior = []
     if not direct.error and not social.error:

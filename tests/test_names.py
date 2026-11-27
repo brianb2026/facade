@@ -78,12 +78,13 @@ def test_backtest_offline(tmp_path, screen, monkeypatch):
 @pytest.mark.parametrize("name, made_of", [
     ("dcweekly.org", "dc + weekly"), ("thelondonchronicle.com", "london + chronicle"), ("boston-times.com", "boston + times"),
     ("chicagodailynews.com", "chicago + daily news"), ("times-of-london.net", "times + london"),
+    ("news-fr.org", "news + fr"), ("hamburgzeitung.com", "hamburg + zeitung"),
 ])
 def test_flags_made_up_outlets(screen, name, made_of):
     r = screen.check(name)
     assert r["score"] == PASS_SCORE and r["evidence"][0]["kind"] == "invented" and made_of in r["evidence"][0]["why"]
 
 
-@pytest.mark.parametrize("name", ["weatherpost.com", "presspass.com", "kyivpost.com", "theatlantic.com", "newsletter.com"])
+@pytest.mark.parametrize("name", ["weatherpost.com", "presspass.com", "kyivpost.com", "theatlantic.com", "newsletter.com", "post-it.com"])
 def test_made_up_outlet_rule_leaves_alone(screen, name):
     assert all(e["kind"] != "invented" for e in screen.check(name)["evidence"])

@@ -35,6 +35,12 @@ TRACKERS = [
 _extract = tldextract.TLDExtract(suffix_list_urls=())
 
 
+# CopyCop's sites published AI rewrites with the prompt or the model's reply still in them (Recorded Future, 2024)
+AI_LEFTOVERS = re.compile(r"\bas an ai (language )?model\b|\brewrite (this|the following) article\b|\bhere is the rewritten\b|"
+                          r"\bi cannot fulfill (this|your) request\b|\bmy knowledge cutoff\b|\bin a (cynical|conservative|sarcastic) tone\b|"
+                          r"\btone (towards|toward) the (democrats|republicans|liberals|us government)\b")
+NEWS_SCHEMA = re.compile(r'"@type"\s*:\s*\[?\s*"(NewsArticle|ReportageNewsArticle|AnalysisNewsArticle|NewsMediaOrganization)"')
+ARTICLE_LINK = re.compile(r'href="[^"#?]*?/(?:20\d\d/\d\d?/|[a-z0-9]+(?:-[a-z0-9]+){4,}(?:\.html?)?/?")', re.I)
 TRACE = "https://www.cloudflare.com/cdn-cgi/trace"  # answers with the address a request came from
 WARP_PORT = 40000  # Cloudflare WARP's local SOCKS5 proxy in proxy mode (its default port)
 WARP = f"socks5://127.0.0.1:{WARP_PORT}"
@@ -105,7 +111,26 @@ class Page:
     icon_href: str = ""
     icon: str = ""       # the favicon's SHA-256, as urlscan's hash: search uses it
     trackers: list[str] = field(default_factory=list)  # e.g. ["ga:UA-1234-1", "ym:987654"]
+    og_type: str = ""    # <meta property="og:type">: "article" on article pages
+    schema: list[str] = field(default_factory=list)  # schema.org news types in the page's JSON-LD
+    article_links: int = 0  # links that look like articles: dated paths or long headline slugs
     error: str = ""
+
+    def news_markers(self) -> list[str]:
+        """What makes this page look like a news site; two or more and it is one."""
+        out = [f"{self.tags.count(t)} <{t}> tags" for t in ("article", "time") if self.tags.count(t) >= 10]  # blogs show a few
+        if self.og_type == "article":
+            out.append("og:type article")
+        if self.schema:
+            out.append("schema.org " + ", ".join(self.schema))
+        if self.article_links >= 15:
+            out.append(f"{self.article_links} article links")
+        return out
+
+    def ai_leftover(self) -> str:
+        """An AI chatbot's instructions or refusal left in the text, as in CopyCop's rewritten articles."""
+        m = AI_LEFTOVERS.search(" ".join(self.words))
+        return m.group(0) if m else ""
 
     @property
     def template(self) -> str:
@@ -126,7 +151,7 @@ class Page:
 class _Parse(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.tags, self.classes, self.words, self.title, self.icon = [], set(), [], "", ""
+        self.tags, self.classes, self.words, self.title, self.icon, self.og_type = [], set(), [], "", "", ""
         self._skip = 0
         self._in_title = False
 
@@ -140,6 +165,8 @@ class _Parse(HTMLParser):
             self._in_title = True
         if tag == "link" and "icon" in (a.get("rel") or "").lower().split() and not self.icon:
             self.icon = a.get("href") or ""
+        if tag == "meta" and a.get("property") == "og:type":
+            self.og_type = (a.get("content") or "").strip().lower()
 
     def handle_endtag(self, tag):
         if tag in ("script", "style", "noscript") and self._skip:
@@ -161,7 +188,9 @@ def parse(page: Page, html: str) -> Page:
     except Exception:  # html.parser copes with most broken HTML; keep whatever was read before it gave up
         pass
     page.tags, page.classes, page.words, page.title = p.tags[:5000], p.classes, p.words[:20000], " ".join(p.title.split())
-    page.icon_href = p.icon
+    page.icon_href, page.og_type = p.icon, p.og_type
+    page.schema = sorted(set(NEWS_SCHEMA.findall(html)))
+    page.article_links = len(set(ARTICLE_LINK.findall(html)))
     page.trackers = sorted({f"{kind}:{m}" for kind, rx in TRACKERS for m in rx.findall(html)})
     return page
 

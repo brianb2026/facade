@@ -21,7 +21,7 @@ CREATE INDEX IF NOT EXISTS candidates_by_time ON candidates(first_seen);
 CREATE TABLE IF NOT EXISTS positions (log TEXT PRIMARY KEY, next_index INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS triage (
     registrable TEXT PRIMARY KEY,
-    stage       TEXT NOT NULL,     -- no-dns, owned, established, waiting-for-proxy, fetch-failed, parked, compared, analyst
+    stage       TEXT NOT NULL,     -- no-dns, owned, established, unrelated, waiting-for-proxy, fetch-failed, parked, compared, analyst
     total       INTEGER NOT NULL,
     evidence    TEXT NOT NULL,     -- JSON list of {points, why}
     details     TEXT NOT NULL,     -- JSON: addresses, name servers, network, registration, page
@@ -138,7 +138,7 @@ def candidates(db: sqlite3.Connection, min_score: int = 0, limit: int = 50, stag
     return out
 
 
-REVIEW_SKIP = ("owned", "established", "parked", "no-dns", "waiting-for-proxy", "fetch-failed")
+REVIEW_SKIP = ("owned", "established", "unrelated", "parked", "no-dns", "waiting-for-proxy", "fetch-failed")
 
 
 def review(db: sqlite3.Connection, limit: int = 100) -> list[dict]:
