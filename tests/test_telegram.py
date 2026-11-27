@@ -25,7 +25,10 @@ def test_parse_channel():
 def test_channel_names_and_reading(tmp_path, monkeypatch):
     db = store.connect(tmp_path / "t.db")
     tg = telegram.Telegram(db)
+    assert tg.channels() == telegram.STARTER  # watches something before you save a list
     assert tg.set_channels("@demonews, https://t.me/s/other_chan t.me/x bad!name") == ["demonews", "other_chan"]
+    assert tg.wake.is_set()  # a saved list is read now
+    assert tg.set_channels("") == [] and tg.channels() == []  # an emptied list stays empty
 
     async def go():
         app = web.Application()

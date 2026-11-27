@@ -3,7 +3,7 @@ import asyncio
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from facade import app as facade_app, pages, store
+from facade import app as facade_app, disclose, pages, store
 from facade.collector import Collector
 
 CAND = {"registrable": "lemonde.ltd", "domain": "www.lemonde.ltd", "score": 30,
@@ -21,6 +21,11 @@ def run(tmp_path, monkeypatch, check):
         await asyncio.sleep(3600)
     monkeypatch.setattr(Collector, "run", fake_run)
     monkeypatch.setattr(pages, "warp_running", lambda: False)  # same result whether or not WARP runs here
+    monkeypatch.setattr(facade_app, "REPORTS", tmp_path / "reports")
+
+    async def fake_contacts(session, member):
+        return {"registrar": "abuse@registrar.example", "safebrowsing": "https://safebrowsing.example/"}
+    monkeypatch.setattr(disclose, "contacts", fake_contacts)
 
     async def go():
         async with TestClient(TestServer(facade_app.make_app(db_path))) as client:
@@ -37,6 +42,13 @@ def test_dashboard_api(tmp_path, monkeypatch):
 
         assert (await c.post("/api/label", json={"domain": "lemonde.ltd", "verdict": "confirmed", "note": "clone"}, headers=POST)).status == 200
         assert (await (await c.get("/api/candidates")).json())[0]["verdict"] == "confirmed"
+        for _ in range(50):  # confirming prepares the report and contacts in the background
+            [conf] = await (await c.get("/api/confirmed")).json()
+            if conf["contacts"]:
+                break
+            await asyncio.sleep(0.05)
+        assert conf["registrable"] == "lemonde.ltd" and (conf["contacts"], conf["sent"]) == (2, 0)
+        assert (tmp_path / "reports" / "lemonde.ltd" / "report.md").exists()
         assert (await c.post("/api/label", json={"domain": "lemonde.ltd", "verdict": "maybe"}, headers=POST)).status == 400
         assert (await c.post("/api/label", json={"domain": "nope.com", "verdict": "confirmed"}, headers=POST)).status == 404
 

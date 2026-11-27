@@ -1,6 +1,6 @@
 """Disclosure: who to report each domain to, a prepared message for the analyst to send, and takedown timing.
 
-FACADE never sends anything. It finds contacts (registrar and host abuse desks from RDAP, the impersonated
+FACADE never sends anything itself. When you confirm a domain it finds contacts (registrar and host abuse desks from RDAP, the impersonated
 outlet's security contact), drafts the message, records when you mark it sent, and checks hourly whether the
 domain is gone (a registry hold, or it no longer resolves) without visiting the site.
 """
@@ -117,6 +117,12 @@ async def check(session, domain: str) -> tuple[bool, str]:
     if not await enrich.dns(session, domain, "A", retries=1):
         return False, "no longer resolves"
     return True, "resolves"
+
+
+async def prepare(session, db, member: dict) -> None:
+    """Looks up and stores a domain's contacts, once."""
+    if not status(db, member["registrable"])["contacts"]:
+        save_contacts(db, member["registrable"], await contacts(session, member))
 
 
 # ---- storage

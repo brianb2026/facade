@@ -149,6 +149,7 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
   <nav class="tabs">
     <button class="tab on" data-view="v-live">Live</button>
     <button class="tab" data-view="v-review">Review <span id="review-n" class="mono"></span></button>
+    <button class="tab" data-view="v-confirmed">Confirmed <span id="conf-n" class="mono"></span></button>
     <button class="tab" data-view="v-cands">Candidates</button>
     <button class="tab" data-view="v-camps">Campaigns</button>
     <button class="tab" data-view="v-spread">Spread</button>
@@ -194,6 +195,18 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
       <div class="scroll">
         <table><thead><tr><th>Domain</th><th>Imitates</th><th>Stage</th><th>Score</th><th>Why it's here</th><th>Registered</th><th>Title</th></tr></thead><tbody id="review-rows"></tbody></table>
         <div class="empty" id="review-empty">Nothing to review. Domains land here when they reach the analyst stage, join a campaign of three or more, are new made-up outlets, come from a seed, or are newly registered and score 40+.</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="view" id="v-confirmed">
+    <div class="pane" style="flex:1">
+      <div class="pane-head"><h2>Confirmed fakes</h2><span class="dim mono" id="conf-count"></span>
+        <span class="dim">On confirm, FACADE writes the report files and drafts an email to each contact. Click a domain to send them.</span>
+        <label class="dim">Your name for the emails <input type="text" id="conf-name" class="proxy-input" style="width:160px" placeholder="signs each email"></label></div>
+      <div class="scroll">
+        <table><thead><tr><th>Domain</th><th>Imitates</th><th>Confirmed (UTC)</th><th>Stage</th><th>Score</th><th>Reports sent</th><th>Status</th></tr></thead><tbody id="conf-rows"></tbody></table>
+        <div class="empty" id="conf-empty">Nothing confirmed yet. Press c on a domain in Review, or pick "confirmed" in a candidate's details.</div>
       </div>
     </div>
   </section>
@@ -527,7 +540,7 @@ function renderDetail(r) {
   const note = el("input", { type: "text", value: r.note || "", placeholder: "what you checked", style: "width:100%" });
   const said = el("span", { class: "dim" });
   const saveVerdict = v => api("/api/label", { domain, verdict: v, note: note.value })
-    .then(() => { said.textContent = "saved"; refreshCandidates(); refreshStatus(); })
+    .then(() => { said.textContent = v === "confirmed" ? "saved; report being prepared under Confirmed" : "saved"; refreshCandidates(); refreshStatus(); refreshConfirmed(); })
     .catch(e => { said.textContent = e.message; said.className = "err"; });
   const related = el("div", { class: "dim" }, "looking…");
   api("/api/related?" + new URLSearchParams({ domain })).then(rows => related.replaceChildren(
@@ -682,6 +695,9 @@ async function refreshShares() {
   shareCounts = await api("/api/shares");
   $("#spread-count").textContent = `${shareCounts.length} domains`;
   $("#spread-empty").hidden = shareCounts.length > 0;
+  const g = status?.telegram, b = status?.bluesky;
+  if (g && b) $("#spread-empty").textContent = `No post has linked to a candidate domain yet. Read so far: ${b.stats.posts.toLocaleString()} Bluesky posts, `
+    + `${g.stats.posts.toLocaleString()} posts from ${g.stats.channels} Telegram channels. Most posts link to real sites; a match appears here the moment one links to a candidate.`;
   $("#spread-rows").replaceChildren(...shareCounts.map(r => el("tr", { onclick: () => openSpread({ domain: r.registrable }, r.registrable) },
     el("td", { class: "mono" }, r.registrable), el("td", { class: "num" }, r.posts), el("td", { class: "num" }, r.accounts),
     el("td", { class: "mono" }, r.first.slice(0, 16).replace("T", " ")), el("td", { class: "mono" }, r.last.slice(0, 16).replace("T", " ")),
@@ -795,11 +811,16 @@ $("#rep-export").onclick = async () => {
 };
 $("#rep-open").onclick = () => rep.target && api("/api/report/open", { target: rep.target }).catch(e => repMsg(e.message, "err"));
 
+// the drafted email, signed with your name, as a mailto: link your mail app opens ready to send
+const signed = msg => msg && msg.replace("[your name]", (store("reporter") || "").trim() || "[your name]");
+const mailto = (to, msg) => { const [subject, ...body] = msg.replace(/^Subject: /, "").split("\n\n");
+  return `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body.join("\n\n"))}`; };
+function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { return null; } }
 const TARGETS = { registrar: "Registrar abuse desk", host: "Hosting provider abuse desk", outlet: "The impersonated outlet or agency", safebrowsing: "Google Safe Browsing" };
 async function loadDisclosure() {
   $("#disc-msg").textContent = "looking up contacts…";
   const rows = await api("/api/disclosure?" + new URLSearchParams({ target: rep.target }));
-  $("#disc-msg").textContent = "FACADE never sends anything: copy each message, send it yourself, then mark it sent.";
+  $("#disc-msg").textContent = "Send opens the finished email in your mail app and marks it sent. FACADE never sends anything itself.";
   const copy = (text, note) => navigator.clipboard.writeText(text).then(() => note.textContent = "copied").catch(() => note.textContent = "select the text to copy");
   $("#disc-body").replaceChildren(...rows.map(r => {
     const t = r.takedown;
@@ -809,14 +830,16 @@ async function loadDisclosure() {
       el("div", { class: t && !t.up ? "ok" : "dim" }, state, r.hours_to_takedown != null ? ` · taken down ${r.hours_to_takedown} hours after the first report` : ""),
       ...r.contacts.map(c => {
         const note = el("span", { class: "dim" });
-        const msg = r.messages[c.target];
+        const msg = signed(r.messages[c.target]);
+        const sent = () => api("/api/disclosure/sent", { domain: r.domain, target: c.target }).then(() => { loadDisclosure(); refreshConfirmed(); });
         return el("div", { class: "contact" },
           el("div", {}, el("b", {}, TARGETS[c.target] || c.target), " ", el("span", { class: c.status === "sent" ? "ok" : "dim" }, c.status === "sent" ? `sent ${c.sent_at} UTC` : "not sent")),
           c.target === "safebrowsing" ? el("div", {}, el("a", { href: c.contact, target: "_blank", rel: "noopener noreferrer" }, "Open Google's report form"))
                                       : el("div", { class: "mono", style: "overflow-wrap:anywhere" }, c.contact),
           el("div", {},
+            msg && c.contact.includes("@") ? el("a", { class: "tb primary", href: mailto(c.contact, msg), onclick: sent }, "Send") : null, " ",
             msg ? el("button", { class: "tb", onclick: () => copy(msg, note) }, "Copy message") : null, " ",
-            c.status !== "sent" ? el("button", { class: "tb", onclick: () => api("/api/disclosure/sent", { domain: r.domain, target: c.target }).then(loadDisclosure) }, "Mark sent") : null,
+            c.status !== "sent" ? el("button", { class: "tb", onclick: sent }, "Mark sent") : null,
             " ", note));
       }),
       r.contacts.length ? null : el("div", { class: "dim" }, "No contacts found."));
@@ -905,11 +928,27 @@ document.addEventListener("keydown", async ev => {
   else if (ev.key === "Enter" && r) openCandidate(r.registrable);
   else if (verdict && r) {
     await api("/api/label", { domain: r.registrable, verdict, note: "from the Review tab" });
-    $("#review-msg").textContent = `${r.registrable}: ${verdict}`;
-    refreshReview(); refreshStatus();
+    $("#review-msg").textContent = verdict === "confirmed" ? `${r.registrable}: confirmed; its report is being prepared under Confirmed` : `${r.registrable}: ${verdict}`;
+    refreshReview(); refreshStatus(); refreshConfirmed();
   } else return;
   ev.preventDefault();
 });
+
+// ---- confirmed fakes
+$("#conf-name").value = store("reporter") || "";
+$("#conf-name").onchange = () => { store("reporter", $("#conf-name").value); if (rep.target) loadDisclosure(); };
+async function refreshConfirmed() {
+  const rows = await api("/api/confirmed");
+  $("#conf-n").textContent = rows.length ? `(${rows.length})` : "";
+  $("#conf-count").textContent = `${rows.length} confirmed`;
+  $("#conf-empty").hidden = rows.length > 0;
+  $("#conf-rows").replaceChildren(...rows.map(r => el("tr", { style: "cursor:pointer", onclick: () => openReport(r.registrable) },
+    el("td", { class: "mono" }, r.registrable), el("td", {}, r.evidence[0].real || r.evidence[0].imitates),
+    el("td", { class: "mono" }, r.confirmed_at), el("td", {}, r.stage ? el("span", { class: "stage " + r.stage }, r.stage) : ""),
+    el("td", { class: "num" }, r.total ?? r.score), el("td", { class: "num" }, r.contacts ? `${r.sent} of ${r.contacts}` : ""),
+    el("td", { class: r.down_at ? "ok" : "dim" }, r.down_at ? `taken down ${r.down_at}` : r.sent ? "reported, still up"
+      : r.contacts ? "ready to send" : "preparing report…"))));
+}
 
 // ---- last 24 hours
 async function refreshSummary() {
@@ -1031,8 +1070,9 @@ $("#sc-run").onclick = async () => {
     el("td", { class: "dim" }, r.evidence.map(e => `${e.points}: ${e.why}`).join(" · ")))));
 };
 
-refreshStatus(); refreshShares().then(refreshCandidates); refreshCampaigns(); refreshReview(); refreshSummary();
+refreshStatus(); refreshShares().then(refreshCandidates); refreshCampaigns(); refreshReview(); refreshSummary(); refreshConfirmed();
 setInterval(refreshReview, 10000);
+setInterval(refreshConfirmed, 10000);
 setInterval(refreshSummary, 15000);
 setInterval(refreshShares, 5000);
 setInterval(refreshStatus, 2000);

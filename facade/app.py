@@ -74,6 +74,15 @@ class Dashboard:
         task.add_done_callback(finished)
         return task
 
+    async def prepare_report(self, domain: str) -> None:
+        """On confirm: the report files, and every contact with its drafted message, ready under Confirmed."""
+        out = exports.export_all(self.db, domain, REPORTS)
+        async with Triage.session() as session:
+            for m in report.gather(self.db, domain)["members"]:
+                await disclose.prepare(session, self.db, m)
+        n = len(disclose.status(self.db, domain)["contacts"])
+        activity.add("triage", f"{domain}: confirmed; report files in {out['folder']}, {n} contacts ready to send (Confirmed tab)")
+
     def start(self, name: str, direct: bool = False) -> None:
         if self.running(name):
             return
@@ -198,6 +207,8 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
             raise web.HTTPBadRequest(text="verdict must be new, investigating, confirmed or false-positive")
         if not ok:
             raise web.HTTPNotFound(text="not a stored candidate")
+        if body.get("verdict") == "confirmed":
+            d.background(f"report {body['domain']}", d.prepare_report(str(body["domain"]).lower()))
         return web.json_response({"ok": True})
 
     async def screen(req):
@@ -311,8 +322,7 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
         out = []
         async with Triage.session() as session:
             for m in g["members"]:
-                if not disclose.status(d.db, m["registrable"])["contacts"]:
-                    disclose.save_contacts(d.db, m["registrable"], await disclose.contacts(session, m))
+                await disclose.prepare(session, d.db, m)
                 s = disclose.status(d.db, m["registrable"])
                 out.append({"domain": m["registrable"], **s,
                             "messages": {c["target"]: disclose.message(c["target"], m)
@@ -354,6 +364,15 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
     async def startup(_):
         d.background("takedown-watch", watch_takedowns())
         d.background("auto-triage", d.auto_triage())
+        d.background("confirmed catch-up", catch_up())
+
+    async def catch_up():  # domains confirmed before reports were prepared on confirm
+        for r in store.confirmed(d.db):
+            if not r["contacts"]:
+                try:
+                    await d.prepare_report(r["registrable"])
+                except Exception as e:
+                    activity.add("error", f"report {r['registrable']}: {type(e).__name__}: {e}"[:200])
 
     async def cleanup(_):
         for name in list(d.tasks):
@@ -431,6 +450,9 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
             d.telegram.set_channels(str((await req.json()).get("channels", ""))[:5000])
         return web.json_response({"channels": d.telegram.channels()})
 
+    async def confirmed(_):
+        return web.json_response(store.confirmed(d.db))
+
     async def review(_):
         return web.json_response(store.review(d.db))
 
@@ -446,6 +468,7 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
     app.router.add_get("/api/evidence", evidence_list)
     app.router.add_route("*", "/api/telegram/channels", telegram_channels)
     app.router.add_get("/api/review", review)
+    app.router.add_get("/api/confirmed", confirmed)
     app.router.add_get("/api/summary", summary)
     app.router.add_get("/api/status", status)
     app.router.add_post("/api/proxy", set_proxy)

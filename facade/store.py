@@ -161,6 +161,17 @@ def review(db: sqlite3.Connection, limit: int = 100) -> list[dict]:
     return sorted(out, key=lambda r: -r["total"])[:limit]
 
 
+def confirmed(db: sqlite3.Connection) -> list[dict]:
+    """Every domain you confirmed, newest first, with how far its reporting has got."""
+    at = dict(db.execute("SELECT registrable, at FROM verdicts WHERE verdict = 'confirmed'"))
+    sent = {r[0]: (r[1], r[2]) for r in db.execute(
+        "SELECT registrable, count(*), sum(status = 'sent') FROM disclosures GROUP BY registrable")}
+    down = dict(db.execute("SELECT registrable, down_at FROM takedowns WHERE up = 0"))
+    rows = [{**r, "confirmed_at": at[d], "contacts": sent.get(d, (0, 0))[0], "sent": sent.get(d, (0, 0))[1],
+             "down_at": down.get(d)} for d in at for r in candidates(db, registrable=d, limit=1)]
+    return sorted(rows, key=lambda r: r["confirmed_at"], reverse=True)
+
+
 def summary(db: sqlite3.Connection, hours: int = 24) -> dict:
     """What happened in the last day, for the Live tab."""
     since = f"-{hours} hours"

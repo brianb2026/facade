@@ -16,6 +16,9 @@ from . import activity, spread, store
 
 PREVIEW = "https://t.me/s/{}"
 EVERY = 300  # seconds between reads of the channel list
+# Until you save your own list: large public Russian state-media and war-blogger channels that post links.
+# Public reporting (DFRLab, Viginum, ISD) traced Doppelganger and Pravda-network links through channels like these.
+STARTER = ["rian_ru", "tass_agency", "readovkanews", "SolovievLive", "rybar", "intelslava", "infodefenseen", "mod_russia"]
 CHANNEL = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")  # Telegram's public username rules
 # shortcut: regexes over Telegram's own preview markup, which has been stable for years; use an HTML parser if it changes.
 _POST = re.compile(r'data-post="([^"/]+/\d+)"')
@@ -50,15 +53,18 @@ class Telegram:
         self.stats = {"channels": 0, "posts": 0, "matches": 0}
         self.state = "stopped"
         self.expanded: dict[str, str] = {}
+        self.wake = asyncio.Event()  # a saved channel list is read now, not after the 5-minute wait
 
     def channels(self) -> list[str]:
-        return (store.get_setting(self.db, "telegram_channels") or "").split()
+        saved = store.get_setting(self.db, "telegram_channels", None)
+        return STARTER if saved is None else saved.split()
 
     def set_channels(self, text: str) -> list[str]:
         """Accepts @name, t.me/name or name; keeps valid public usernames only."""
         names = [re.sub(r"^(https?://)?(t\.me/(s/)?)?@?", "", w).strip("/") for w in text.replace(",", " ").split()]
         keep = list(dict.fromkeys(n for n in names if CHANNEL.match(n)))
         store.set_setting(self.db, "telegram_channels", " ".join(keep))
+        self.wake.set()
         return keep
 
     async def read(self, session, channel: str, watched: set[str]) -> None:
@@ -100,4 +106,8 @@ class Telegram:
                         await asyncio.sleep(2)  # be gentle with t.me
                     self.state = f"read {len(channels)} channel{'s' if len(channels) != 1 else ''}; next read in {EVERY // 60} min"
                     activity.add("share", f"Telegram: read {len(channels)} channels, {self.stats['matches']} links to candidates so far")
-                await asyncio.sleep(EVERY)
+                try:
+                    await asyncio.wait_for(self.wake.wait(), EVERY)
+                except asyncio.TimeoutError:
+                    pass
+                self.wake.clear()
