@@ -73,3 +73,17 @@ def test_backtest_offline(tmp_path, screen, monkeypatch):
     assert (s["watched_impersonations"], s["flagged"], s["median_lead_days"]) == (1, 1, 90)
     assert s["not_watched"] == ["rbk.media"]
     assert s["original_brand_flagged"] == []
+
+
+@pytest.mark.parametrize("name, made_of", [
+    ("dcweekly.org", "dc + weekly"), ("thelondonchronicle.com", "london + chronicle"), ("boston-times.com", "boston + times"),
+    ("chicagodailynews.com", "chicago + daily news"), ("times-of-london.net", "times + london"),
+])
+def test_flags_made_up_outlets(screen, name, made_of):
+    r = screen.check(name)
+    assert r["score"] == PASS_SCORE and r["evidence"][0]["kind"] == "invented" and made_of in r["evidence"][0]["why"]
+
+
+@pytest.mark.parametrize("name", ["weatherpost.com", "presspass.com", "kyivpost.com", "theatlantic.com", "newsletter.com"])
+def test_made_up_outlet_rule_leaves_alone(screen, name):
+    assert all(e["kind"] != "invented" for e in screen.check(name)["evidence"])

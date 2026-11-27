@@ -11,14 +11,17 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import activity, backtest, campaigns, disclose, exports, hunt, pages, report, spread, store
+from . import (activity, backtest, campaigns, disclose, evidence, exports, hunt, pages, report, seeds, spread, store,
+               telegram)
 from .collector import Collector
 from .names import Screen
 from .triage import Triage
 
 WEB = Path(__file__).parent / "web"
 REPORTS = Path.cwd() / "reports"   # exports land here (git ignores it: live indicators stay private until disclosed)
+SCREENS = Path.cwd() / "screens"   # screenshots of suspect pages (git ignores it too)
 CHECK_EVERY = 3600                 # seconds between takedown checks of reported domains
+AUTO_EVERY = 30                    # seconds between looks for new candidates while the collector runs
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 
 
@@ -50,6 +53,7 @@ class Dashboard:
         self.collector = Collector(self.db, self.screen)
         self.triage = Triage(self.db, proxy=store.get_setting(self.db, "proxy"))
         self.bluesky = spread.Bluesky(self.db)
+        self.telegram = telegram.Telegram(self.db)
         self.log = log
         self.tasks: dict[str, asyncio.Task] = {}
         self.errors: dict[str, str] = {}
@@ -77,7 +81,8 @@ class Dashboard:
         if name == "triage":
             self.triage.direct = direct
             activity.add("triage", "started" + (" (fetching suspect pages directly)" if direct and not self.triage.proxy else ""))
-        runs = {"collector": self.collector.run, "triage": self.triage.run, "bluesky": self.bluesky.run}
+        runs = {"collector": self.collector.run, "triage": self.triage.run, "bluesky": self.bluesky.run,
+                "telegram": self.telegram.run}
         self.background(name, runs[name]())
 
     def stop(self, name: str) -> None:
@@ -85,6 +90,31 @@ class Dashboard:
             self.tasks[name].cancel()
             if name == "triage":
                 activity.add("triage", "stopped")
+
+    WATCHERS = ("collector", "bluesky", "telegram")
+
+    def run_all(self, on: bool) -> None:
+        """The Run switch: every watcher on (triage follows the collector by itself), or everything off."""
+        for name in self.WATCHERS:
+            self.start(name) if on else self.stop(name)
+        if not on:
+            self.stop("triage")
+        activity.add("triage", "Run: collector, Bluesky and Telegram started; triage checks new candidates as they arrive"
+                     if on else "Run: everything stopped")
+
+    async def auto_triage(self) -> None:
+        """While the collector runs, starts triage whenever there are unchecked candidates, or retries are due."""
+        last_count, last_start = -1, 0.0
+        while True:
+            await asyncio.sleep(AUTO_EVERY)
+            if not self.running("collector") or self.running("triage"):
+                continue
+            count = self.db.execute("SELECT count(*) FROM candidates").fetchone()[0]
+            # new candidates start it at once; failures and retries wait an hour so a stuck one can't loop
+            if (count != last_count or time.monotonic() - last_start > 3600) and \
+                    store.pending(self.db, 1, fetching=self.triage.fetching):
+                last_count, last_start = count, time.monotonic()
+                self.start("triage")
 
     def set_proxy(self, url: str) -> None:
         store.set_setting(self.db, "proxy", url)
@@ -112,6 +142,10 @@ class Dashboard:
             "proxy": {"url": _hide_login(self.triage.proxy), "saved": saved, "source": self.triage.proxy_source},
             "bluesky": {"running": self.running("bluesky"), "error": self.errors.get("bluesky"),
                         "state": self.bluesky.state if self.running("bluesky") else "stopped", "stats": self.bluesky.stats},
+            "telegram": {"running": self.running("telegram"), "error": self.errors.get("telegram"),
+                         "state": self.telegram.state if self.running("telegram") else "stopped",
+                         "stats": self.telegram.stats, "channels": self.telegram.channels()},
+            "running_all": all(self.running(n) for n in self.WATCHERS),
             "precision": store.precision(self.db),
             "activity": activity.recent(150),
             "log": list(self.log.lines)[-80:],
@@ -136,10 +170,14 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
 
     async def control(req):
         name, action = req.match_info["name"], req.match_info["action"]
-        if name not in ("collector", "triage", "bluesky") or action not in ("start", "stop"):
+        if name not in ("collector", "triage", "bluesky", "telegram", "all") or action not in ("start", "stop"):
             raise web.HTTPNotFound()
-        body = await req.json() if req.can_read_body else {}
-        d.start(name, bool(body.get("direct"))) if action == "start" else d.stop(name)
+        if name == "all":
+            d.run_all(action == "start")
+        else:
+            body = await req.json() if req.can_read_body else {}
+            d.start(name, bool(body.get("direct"))) if action == "start" else d.stop(name)
+        await asyncio.sleep(0)  # let cancelled tasks finish, so the status we answer with is current
         return web.json_response(d.status())
 
     async def candidates(req):
@@ -308,18 +346,107 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
                         if not up:
                             h = disclose.status(d.db, dom)["hours_to_takedown"]
                             activity.add("triage", f"{dom} is down ({why})" + (f", {h} hours after it was reported" if h is not None else ""))
+                            activity.notify(f"{dom} was taken down ({why})")
             except Exception as e:  # a failed check is retried next hour
                 activity.add("error", f"takedown check: {type(e).__name__}: {e}"[:200])
             await asyncio.sleep(CHECK_EVERY)
 
     async def startup(_):
         d.background("takedown-watch", watch_takedowns())
+        d.background("auto-triage", d.auto_triage())
 
     async def cleanup(_):
         for name in list(d.tasks):
             d.stop(name)
 
+    def candidate(domain: str) -> dict:
+        rows = store.candidates(d.db, registrable=str(domain).lower(), limit=1)
+        if not rows:
+            raise web.HTTPNotFound(text="not a stored candidate")
+        return rows[0]
+
+    async def add_seeds(req):
+        body = await req.json()
+        text, source = str(body.get("text", ""))[:200_000], str(body.get("source", "")).strip()[:200] or "public reporting"
+        if not hunt.parse(text):
+            raise web.HTTPBadRequest(text="no domains, URLs, addresses, icon hashes or tracking IDs found in the text")
+        d.background("seeds", seeds.run(d.db, d.screen, d.triage, text, source, bool(body.get("pivot", True))))
+        return web.json_response({"ok": True})
+
+    async def article_diff(req):
+        body = await req.json()
+        c = candidate(body.get("domain", ""))
+        suspect_url = str(body.get("url") or (c["details"] or {}).get("final_url") or f"https://{c['registrable']}/")
+        real = c["evidence"][0]["real"]
+        real_url = str(body.get("real_url") or (evidence.same_path(suspect_url, real) if real else ""))
+        if not re.match(r"^https?://", suspect_url) or not re.match(r"^https?://", real_url):
+            raise web.HTTPBadRequest(text="give the real article's address (this candidate has no real outlet to compare with)")
+        d.triage.refresh_proxy()
+        if not d.triage.fetching:
+            raise web.HTTPConflict(text="suspect pages are only fetched through a proxy; set one or start WARP")
+        try:
+            async with Triage.session() as direct, pages.suspect_session(d.triage.proxy) as suspect:
+                return web.json_response(await evidence.article_diff(direct, suspect, suspect_url, real_url))
+        except Exception as e:
+            raise web.HTTPBadGateway(text=f"could not load both pages: {type(e).__name__}: {e}"[:300])
+
+    async def wayback(req):
+        c = candidate((await req.json()).get("domain", ""))
+        url = (c["details"] or {}).get("final_url") or f"https://{c['registrable']}/"
+        try:
+            async with Triage.session() as session:
+                saved = await evidence.wayback(session, url)
+        except Exception as e:
+            raise web.HTTPBadGateway(text=f"Wayback Machine: {type(e).__name__}: {e}"[:300])
+        store.add_evidence(d.db, c["registrable"], "wayback", saved)
+        activity.add("triage", f"{c['registrable']}: saved to the Wayback Machine")
+        return web.json_response({"url": saved})
+
+    async def take_screenshot(req):
+        c = candidate((await req.json()).get("domain", ""))
+        if not evidence.SAFE_NAME.match(c["registrable"]):
+            raise web.HTTPBadRequest(text="unusual domain name")
+        d.triage.refresh_proxy()
+        SCREENS.mkdir(exist_ok=True)
+        out = SCREENS / f"{c['registrable']}.png"
+        try:
+            await evidence.screenshot((c["details"] or {}).get("final_url") or f"https://{c['registrable']}/", out, d.triage.proxy)
+        except RuntimeError as e:
+            raise web.HTTPConflict(text=str(e))
+        store.add_evidence(d.db, c["registrable"], "screenshot", out.name)
+        return web.json_response({"file": out.name})
+
+    async def screenshot_file(req):
+        name = req.query.get("domain", "").lower()
+        path = SCREENS / f"{name}.png"
+        if not evidence.SAFE_NAME.match(name) or not path.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(path, headers={"Cache-Control": "no-store"})
+
+    async def evidence_list(req):
+        return web.json_response(store.evidence_for(d.db, req.query.get("domain", "").lower()))
+
+    async def telegram_channels(req):
+        if req.method == "POST":
+            d.telegram.set_channels(str((await req.json()).get("channels", ""))[:5000])
+        return web.json_response({"channels": d.telegram.channels()})
+
+    async def review(_):
+        return web.json_response(store.review(d.db))
+
+    async def summary(_):
+        return web.json_response(store.summary(d.db))
+
     app.router.add_get("/", index)
+    app.router.add_post("/api/seeds", add_seeds)
+    app.router.add_post("/api/evidence/diff", article_diff)
+    app.router.add_post("/api/evidence/wayback", wayback)
+    app.router.add_post("/api/evidence/screenshot", take_screenshot)
+    app.router.add_get("/api/screenshot", screenshot_file)
+    app.router.add_get("/api/evidence", evidence_list)
+    app.router.add_route("*", "/api/telegram/channels", telegram_channels)
+    app.router.add_get("/api/review", review)
+    app.router.add_get("/api/summary", summary)
     app.router.add_get("/api/status", status)
     app.router.add_post("/api/proxy", set_proxy)
     app.router.add_post("/api/proxy/check", check_proxy)  # before the generic /api/{name}/{action}
@@ -354,6 +481,7 @@ def serve(db_path, port: int = 8080, open_browser: bool = True) -> None:
     log = LogBuffer()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     logging.getLogger().addHandler(log)
+    activity.NOTIFY = True
     app = make_app(db_path, log)
     url = f"http://127.0.0.1:{port}/"
 
@@ -395,6 +523,7 @@ def start_in_thread(db_path) -> tuple[str, "asyncio.AbstractEventLoop", web.AppR
 def desktop(db_path) -> None:
     """The dashboard in its own window, as in ANTA. Closing the window stops collector, triage and Bluesky."""
     import webview  # optional: uv sync --extra desktop
+    activity.NOTIFY = True
     url, loop, runner = start_in_thread(db_path)
     webview.create_window("FACADE", url, width=1440, height=900, min_size=(900, 600))
     webview.start()

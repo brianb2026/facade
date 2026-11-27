@@ -1,4 +1,4 @@
-"""facade screen | backtest | collect | candidates"""
+"""facade: run `facade -h` for every command."""
 import argparse
 import asyncio
 import json
@@ -66,6 +66,13 @@ def main(argv=None) -> int:
     ap.add_argument("--db", default="facade.db")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--no-browser", action="store_true")
+    dm = sub.add_parser("demo", help="open the dashboard on a made-up campaign (writes demo.db) to see every screen")
+    dm.add_argument("--port", type=int, default=8081)
+    sd = sub.add_parser("seed", help="add domains from public reporting (a file, or stdin), triage them and pivot to related ones")
+    sd.add_argument("file", nargs="?", type=Path)
+    sd.add_argument("--source", default="public reporting", help="where the list comes from, e.g. 'DFRLab, 2026-11-20'")
+    sd.add_argument("--no-pivot", action="store_true", help="only add and triage the seeds")
+    sd.add_argument("--db", default="facade.db")
     a = p.parse_args(argv)
 
     if a.cmd == "screen":
@@ -170,6 +177,17 @@ def main(argv=None) -> int:
     elif a.cmd == "app":
         from .app import serve
         serve(a.db, a.port, open_browser=not a.no_browser)
+    elif a.cmd == "demo":
+        from .app import serve
+        from .demo import build
+        serve(build(Path("demo.db")), a.port)
+    elif a.cmd == "seed":
+        from . import seeds
+        from .triage import Triage
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+        db = store.connect(a.db)
+        text = a.file.read_text() if a.file else sys.stdin.read()
+        print(json.dumps(asyncio.run(seeds.run(db, Screen(), Triage(db), text, a.source, not a.no_pivot)), indent=1))
     elif a.cmd == "precision":
         print(json.dumps(store.precision(store.connect(a.db)), indent=1))
     else:

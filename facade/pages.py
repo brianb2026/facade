@@ -17,7 +17,13 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like 
 SOCIAL_REFERER = "https://www.facebook.com/"
 MAX_BYTES = 2_000_000
 PARKED = re.compile(r"domain (is|may be) for sale|\.\w+ is for sale|buy this domain|parked (free|domain)|"
-                    r"this domain is parked|sedoparking|afternic|hugedomains|dan\.com|domain parking|domain (auction|reserved)", re.I)
+                    r"this domain is parked|sedoparking|afternic|hugedomains|dan\.com|domain parking|domain (auction|reserved)|"
+                    r"parked at|\.\w+ for sale", re.I)
+# Domain marketplaces and registrar landers: a page that ends up here is a name for sale, not a site.
+MARKETPLACES = {"sedo.com", "hugedomains.com", "atom.com", "dan.com", "afternic.com", "godaddy.com", "undeveloped.com",
+                "brandbucket.com", "buydomains.com", "efty.com", "squadhelp.com", "spaceship.com", "namecheap.com",
+                "sav.com", "porkbun.com", "dynadot.com", "epik.com", "bodis.com", "parkingcrew.net", "above.com",
+                "domainmarket.com", "perfectdomain.com", "namebright.com"}
 # Tracking and ad IDs: the same ID on two sites means the same account runs both.
 TRACKERS = [
     ("ga", re.compile(r"\b(UA-\d{4,10}-\d{1,4}|G-[A-Z0-9]{8,12})\b")),   # Google Analytics
@@ -108,7 +114,9 @@ class Page:
 
     @property
     def parked(self) -> bool:
-        return bool(PARKED.search(self.title + " " + " ".join(self.words[:400])))
+        return (bool(PARKED.search(self.title + " " + " ".join(self.words[:400])))
+                or bool(re.search(r"\bfor sale\b|出售", self.title, re.I))  # "time.coffee - For Sale", "aigov.cc 出售"
+                or any(registrable(u) in MARKETPLACES for u in self.chain))
 
     @property
     def empty(self) -> bool:
@@ -158,6 +166,16 @@ def parse(page: Page, html: str) -> Page:
     return page
 
 
+async def read_body(resp, limit: int = MAX_BYTES) -> bytes:
+    """The body up to limit bytes. content.read(n) only returns what has arrived so far, which cut slow pages short."""
+    buf = bytearray()
+    async for chunk in resp.content.iter_chunked(65536):
+        buf += chunk
+        if len(buf) >= limit:
+            break
+    return bytes(buf[:limit])
+
+
 async def fetch(session, url: str, referer: str | None = None) -> Page:
     page = Page(url)
     headers = {"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9,de;q=0.8,fr;q=0.7"}
@@ -169,7 +187,7 @@ async def fetch(session, url: str, referer: str | None = None) -> Page:
             page.status = resp.status
             page.chain = [str(h.url) for h in resp.history] + [str(resp.url)]
             page.final_url = str(resp.url)
-            raw = await resp.content.read(MAX_BYTES)
+            raw = await read_body(resp)
             parse(page, raw.decode(resp.charset or "utf-8", errors="replace"))
     except Exception as e:  # unreachable sites are common; record why and move on
         page.error = f"{type(e).__name__}: {e}"[:200]
@@ -179,7 +197,7 @@ async def fetch(session, url: str, referer: str | None = None) -> Page:
         try:  # a missing icon must not fail a page that loaded
             async with session.get(icon_url, headers=headers, ssl=False) as resp:
                 if resp.status == 200:
-                    page.icon = hashlib.sha256(await resp.content.read(MAX_BYTES)).hexdigest()
+                    page.icon = hashlib.sha256(await read_body(resp)).hexdigest()
         except Exception:
             pass
     return page

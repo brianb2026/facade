@@ -76,7 +76,7 @@ class Collector:
             self.stats["candidates"] += 1
             if store.add_candidate(self.db, hit, issuer, lg.name, seen):
                 top = hit["evidence"][0]
-                activity.add("hit", f"{hit['domain']} looks like {top['real']} ({top['why']}, score {hit['score']}) "
+                activity.add("hit", f"{hit['domain']} looks like {top['real'] or top['imitates']} ({top['why']}, score {hit['score']}) "
                                     f"· {issuer} certificate in {lg.name}")
 
     def state(self, lg: ct.Log) -> dict:

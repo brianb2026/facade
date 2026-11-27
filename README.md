@@ -2,7 +2,7 @@
 
 Finds fake copies of news outlets and government sites as they are set up, from Certificate Transparency logs and new domain registrations.
 
-**Status: phase 6 (report and disclose).** The collector follows every current CT log (classic RFC 6962 and tiled [static-ct-api](https://c2sp.org/static-ct-api) logs), screens each certificate's names and stores candidates in SQLite. Triage checks DNS, registration (RDAP) and hosting network, fetches the page twice (direct, and as a visitor from Facebook) through a proxy, compares it with the real outlet's page, and gives a total score. Campaigns link candidates that share rare infrastructure. The Bluesky watcher finds public posts linking to candidates and scores coordination between the accounts that share them. Each campaign or domain becomes an editable intelligence report with STIX, MISP, CSV and blocklist exports, and a disclosure tracker times takedowns. Everything runs from a desktop window or the browser dashboard; Telegram, Meta's Ad Library and Mastodon wait for accounts.
+**Status: phase 7 (catch more, easier to use).** The collector follows every current CT log (classic RFC 6962 and tiled [static-ct-api](https://c2sp.org/static-ct-api) logs), screens each certificate's names and stores candidates in SQLite. Triage checks DNS, registration (RDAP) and hosting network, fetches the page twice (direct, and as a visitor from Facebook) through a proxy, compares it with the real outlet's page, and gives a total score. Campaigns link candidates that share rare infrastructure. The Bluesky watcher finds public posts linking to candidates and scores coordination between the accounts that share them. Each campaign or domain becomes an editable intelligence report with STIX, MISP, CSV and blocklist exports, and a disclosure tracker times takedowns. Phase 7 adds made-up outlets (CopyCop-style "DC Weekly" names), seeds and pivots from public reporting, public Telegram channels, a copied-article diff, screenshots and Wayback Machine copies, a Run switch with triage that starts itself, a Review queue with keyboard shortcuts, a 24-hour summary, desktop notifications and a demo campaign. Meta's Ad Library and Mastodon still need accounts.
 
 ### Desktop app and dashboard
 
@@ -11,21 +11,24 @@ make setup      # first time only
 make launcher   # builds dist/FACADE.app: double-click it, or drag it to Applications or the Dock
 make desktop    # the same window, started from the Terminal
 make app        # the dashboard in your browser instead (http://127.0.0.1:8080/; Ctrl+C to stop)
+make demo       # the dashboard on a made-up campaign (demo.db), to see every screen before a real hit
 ```
 
 The desktop window (pywebview, as in ANTA; installed with `uv sync --extra desktop`) and the browser dashboard are the same app on the project's `facade.db`. Closing the window stops the collector, triage and Bluesky. Keep the project outside Downloads, Desktop and Documents: macOS blocks a newly made app like FACADE.app from reading inside those folders, so the launcher would fail to start.
 
 From it you can:
-- start and stop the collector, triage and the Bluesky watcher, and set the proxy (with a check that it really hides your address);
-- watch the **Live** tab: every hit, triage step and share as it happens, each CT log's progress and errors, and a sample of the names going by;
-- browse **Candidates** by stage; the details pane explains the stage, lists every evidence line, the certificate, infrastructure and page, related candidates, campaign and shares, with safe lookup links, re-check, copy defanged and verdicts with notes;
+- press **Run** to start the collector, Bluesky and Telegram together (or each on its own), and set the proxy (with a check that it really hides your address). While the collector runs, triage starts by itself whenever new candidates arrive, highest name scores first;
+- work through **Review**: the short list worth your eyes (analyst stage, campaigns of three or more, new made-up outlets, seeds and pivots, newly registered domains scoring 40+), with keys **j**/**k** to move, **Enter** to open, **c** confirmed, **f** false positive, **i** investigating, **s** skip;
+- watch the **Live** tab: a summary of the last 24 hours, every hit, triage step and share as it happens, each CT log's progress and errors, and a sample of the names going by. A macOS notification announces each domain that reaches the analyst stage, and each takedown;
+- browse **Candidates** by stage; the details pane explains the stage, shows a score bar (name, registration, copied page, behaviour, against the analyst line at 60), every evidence line, the certificate, infrastructure and page, related candidates, campaign and shares, with safe lookup links, re-check, copy defanged and verdicts with notes;
+- keep **evidence**: a screenshot (your installed Chrome, headless, through the proxy, JavaScript off, a throwaway profile), a Wayback Machine copy (on your click only, since it publishes the address), and a paragraph-by-paragraph diff of a suspect article against the real outlet's article at the same path (or one you give), with rewritten words highlighted;
 - explore **Campaigns** (graph, why-linked evidence, hunting queries, history) and **Spread** (rhythm chart, coordinated networks, accounts, posts);
-- **Hunt**: paste indicators from someone else's report, defanged or not (domains, URLs, addresses, tracking IDs, icon hashes), and see which FACADE has seen and where;
+- **Hunt**: paste indicators from someone else's report, defanged or not (domains, URLs, addresses, tracking IDs, icon hashes), and see which FACADE has seen and where; **Add as seeds** makes them candidates and pivots to related domains (below);
 - jump anywhere with the command bar (**Ctrl+K** or ⌘K): a domain opens its candidate, `FCD-2026-001` its campaign, anything else goes to Hunt;
 - press **?** on any pane for a plain-language note on what it shows;
 - run the backtests, screen names by hand and read the log.
 
-Triage stops by itself once every candidate is checked; press Start again for new ones. `waiting-for-proxy` never finishes on its own: give it a proxy (below) and those candidates are checked on the next run. The app only answers on this machine (127.0.0.1) and refuses requests from other websites.
+Triage stops once every candidate is checked and starts again when new ones arrive (while the collector runs). `waiting-for-proxy` never finishes on its own: give it a proxy (below) and those candidates are checked on the next run. The app only answers on this machine (127.0.0.1) and refuses requests from other websites.
 
 ### Command line
 
@@ -43,6 +46,8 @@ uv run python -m facade candidates --stage analyst                # what needs y
 uv run python -m facade label lemonde.ltd confirmed --note "cloned homepage, fake article"
 uv run python -m facade precision                                 # stage counts and precision on your labels
 uv run python -m facade sweep report.txt                          # which indicators from a report FACADE has seen
+uv run python -m facade seed report.txt --source "DFRLab, 2026-11-20"   # add as seeds, triage, pivot, link
+uv run python -m facade demo                                      # the dashboard on a made-up campaign
 ```
 
 ### Proxy: Cloudflare WARP
@@ -67,14 +72,17 @@ Without a proxy, candidates wait in `waiting-for-proxy`; `--direct` fetches from
 | Stage | Meaning | Checked again |
 |---|---|---|
 | no-dns | Does not resolve yet | after 6 hours |
-| owned | Same name servers as the real outlet | |
+| owned | Same name servers as the real outlet, or every visit (direct and from Facebook) ends on the outlet's own site | |
+| established | A made-up-outlet name registered over a year before its certificate | |
 | waiting-for-proxy | Resolves; page not fetched because there is no proxy | on the first run with a proxy |
 | fetch-failed | Page could not be loaded | after 6 hours |
-| parked | For-sale or empty page | |
+| parked | For-sale, parked or empty page, or one that sends you to a domain marketplace (Sedo, HugeDomains, Atom…) | |
 | compared | Compared with the real outlet; total under 60 | |
 | analyst | Total 60 or more: review it and `label` it | |
 
 The total adds the name score (up to 30), registration shortly before the certificate (6 or 10), likeness to the real outlet's page (up to 35: style classes, page structure, shared text, same icon, outlet name in the title) and behavior (up to 10: cloaking, redirects through other domains). Certificates that also cover a domain the outlet owns are skipped at collection.
+
+Defensive registrations were the biggest source of noise: on 26 Nov 2026 all 6 domains at the analyst stage (bbggov.com/.us/.mobi, abcnews.co, foxnews.pay, fox-news.top) simply forwarded to the real outlet. They are `owned` now; a clone that cloaks (showing Facebook visitors something else) is not, because both visits must end on the outlet's site. Page bodies are read to the end: before 26 Nov a slow page through the proxy could be cut short, which skewed page likeness and icon hashes.
 
 Phase 2 is done when at least half of what reaches `analyst` is a real impersonation over a week you label. That needs a proxy and a week of review.
 
@@ -107,7 +115,7 @@ Triage records each site's fingerprints: addresses, name servers, network, regis
 | renewal certificate the same day, same issuer | 0.3 | renewed by one machine; counts only if at least half the smaller domain's renewal days coincide, and adds at most 1.5 |
 | network, registrar | 0.2 | |
 
-Values on more than 10% of candidates (or 25) are ignored, and so are big CDNs, parking services (GoDaddy, Team Internet, Sedo, Bodis), shared DNS providers (GoDaddy, Namecheap, Cloudflare enterprise, AWS, Azure…) and the hosting of parked pages: on the live data, those were the only links before they were excluded. Linked domains form a campaign with a stable ID (FCD-2026-001) that survives regrouping; growth, merges, splits and dissolving are recorded. Each campaign gets hunting queries (urlscan.io searches for its addresses, icon hash, tracking IDs and members) that find more of its infrastructure without visiting the sites.
+Values on more than 10% of candidates (or 25) are ignored, and so are big CDNs (including Alibaba's), parking services (GoDaddy, Team Internet, Sedo, Bodis, Above.com), registrars' and hosts' default name servers (GoDaddy, Namecheap, Dynadot, Network Solutions, STRATO, Vercel, Loopia, Spaceship, WEDOS, HugeDomains…) and anything shown by a page that isn't the owner's: parked and marketplace pages, and CDN error pages (Cloudflare's 522 page has one template everywhere). A link made only of coincidences (first-certificate day, registrar, network) never counts: free CAs issue millions of certificates a day. Triaging 1,500 candidates on 26 Nov 2026 first formed 109 campaigns, nearly all from those platforms; with these rules the backtest is unchanged (3 of 31 seized domains linked, 0 false links in the control group). Linked domains form a campaign with a stable ID (FCD-2026-001) that survives regrouping; growth, merges, splits and dissolving are recorded. Each campaign gets hunting queries (urlscan.io searches for its addresses, icon hash, tracking IDs and members) that find more of its infrastructure without visiting the sites.
 
 **Campaign backtest.** The seized domains no longer show their old hosting, and urlscan.io has no public history for them, so the only historical evidence is their certificates on crt.sh (31 of 32 domains, 1,627 certificates, before the seizure only). A control group of 40 unrelated lookalike domains from the live runs (crt.sh histories in `data/crtsh_background.json`) checks how often links form by chance.
 
@@ -115,6 +123,14 @@ Values on more than 10% of candidates (or 25) are ignored, and so are big CDNs, 
 - Now (renewal days count only when most of them coincide): **the control group forms 0 links**, and 3 of 31 seized domains link into one campaign: bild.work, sueddeutsche.co and tagesspiegel.co (first certificate the same day, renewals together).
 
 More batches are visible by eye (domains whose first certificate came the same day), but one shared day is deliberately not enough evidence alone. Certificate history alone cannot meet the design's target of recovering the set from three seeds; that needs the hosting, name-server and tracker data FACADE now records for live sites.
+
+### Made-up outlets
+
+Recent operations rarely copy a famous outlet's name: CopyCop and Storm-1516 invent local-sounding outlets ("DC Weekly", "Chicago Chronicle", "The London Herald"). The screen now flags names built from a place (`data/places.txt`: US states and cities, countries, world capitals) and news words (times, herald, chronicle, gazette, weekly…), such as `dcweekly.org`, `thelondonchronicle.com` and `times-of-london.net`, at 15 points. A watched outlet's name always wins. Real outlets like `texastribune.org` match too, so triage marks one `established` when it was registered over a year before its certificate; new ones carry on, and several on shared infrastructure form a campaign. In a 90-second sample of live CT (480,000 names) the rule added 4 names, about as many as the lookalike rules.
+
+### Seeds and pivots
+
+Paste a list from public reporting (Hunt → **Add as seeds**, or `facade seed`) and FACADE adds each domain as a candidate (30 points, citing the source), triages it, then pivots: other names on its certificates (crt.sh), pages on its non-CDN addresses now and in past scans, with its site icon or tracking IDs (urlscan.io's public search, no key). Addresses, icon hashes and tracking IDs pasted directly are searched too. Every domain found becomes a candidate saying where it came from (20 points), is triaged, and campaign linking decides what actually belongs together. urlscan's keyless search allows only a few queries a minute, so a long list takes a while.
 
 ### Spread: who shares the sites
 
@@ -129,7 +145,9 @@ The watcher reads Bluesky's public Jetstream feed (no account needed; about 45 p
 
 **Coordination.** Two accounts are linked when they post the same link within 60 seconds of each other at least twice, or post near-identical text at least twice. Accounts created within a week of each other strengthen the link, and accounts under 30 days old at their first share are flagged. Linked accounts form a sharing network. The dashboard's **Spread** tab draws a rhythm chart: one row per account, time across, and shaded stripes where accounts posted the same link within a minute.
 
-Only public posts that link to candidates are stored, with the minimum needed to analyse them. Telegram, Meta's Ad Library and Mastodon need your own accounts (Mastodon's big instances now require sign-in even for public timelines) and are not connected yet.
+**Telegram.** List public channels under Spread (`@name` or `t.me/name`) and start Telegram: every 5 minutes each channel's public web preview (`t.me/s/<channel>`, no account) is read, and posts linking to candidates go into the same table as Bluesky posts, so share counts, spread reports and coordination cover both.
+
+Only public posts that link to candidates are stored, with the minimum needed to analyse them. Meta's Ad Library and Mastodon need your own accounts (Mastodon's big instances now require sign-in even for public timelines) and are not connected yet.
 
 **Calibration on real traffic.** A 25-minute run on 25 Nov 2026 watched 20 major news sites (legitimate traffic only) in a throwaway database, deleted afterwards: 371 posts from 292 accounts, all profiles looked up. The first rule flagged one pair: two people who shared the same article with the text a site's share button fills in (headline plus link), four seconds apart. That pattern is common, since 54 of the 371 posts (15%) just repeated the headline, so near-identical text now has to repeat, like co-sharing. After that change: **0 of 292 accounts flagged.** Detection is tested on synthetic coordinated traffic only; no real campaign's sharing has been captured yet.
 
@@ -148,6 +166,8 @@ Tactics are listed only when their evidence is present, with IDs checked against
 **Export files** writes to `reports/<campaign or domain>/` (git ignores it, so live indicators stay private until disclosed): `report.md`, `stix.json` (STIX 2.1, validated in the tests with the official `stix2` library, stable IDs), `misp.json` (a MISP event), `indicators.csv` (defanged) and `blocklist.rpz` (a DNS response-policy zone). Every live domain, address and URL is defanged everywhere in the report and CSV; CDN and parking addresses are left out of the indicators so a blocklist can't hit innocent sites.
 
 The **Disclosure** pane finds, for each domain: the registrar's abuse contact (RDAP), the hosting provider's (RDAP for the address), the impersonated outlet's security contact (CISA's list for .gov, `security.txt` for news outlets), and a Google Safe Browsing report link. FACADE drafts each message (defanged, with the evidence) and **never sends anything**: copy it, send it yourself, and press Mark sent. While the app runs, every reported domain is checked hourly without visiting it: a registry hold or no longer resolving counts as down, and the hours from the first report to takedown are recorded and announced in the Live feed.
+
+Reports list preserved copies (Wayback Machine links and screenshots) under Evidence.
 
 The design's goal for this phase (one report published, abuse reports sent, takedowns timed) needs a real, confirmed campaign; the tools are ready for it.
 
@@ -169,12 +189,14 @@ Each rule that fires is a line of evidence. The score is the strongest line; 15 
 | 12 | “gov” followed by an agency name: evidence only, since it is common gov-tech naming | govcapital.com |
 | 12 | Two-letter outlet names (fr, dw, nv, zn) on another domain: evidence only | fr.net |
 | 12 | Outlets marked `common` (Focus, Forward, Le Point…): name plus words or a typo is evidence only; an exact copy still scores 30 | focus-studio.de |
+| 15 | A made-up outlet: a place plus news words, when no watched outlet matches | dcweekly.org, thelondonchronicle.com |
 
-Domains the outlet or agency owns score 0. The rules were tightened after two live runs, where plain-word agency names, outlet names that are ordinary words, two-letter names and gov-tech names caused most false alarms; those examples are now tests. On the 94 distinct names the live runs flagged, the second round cut what passes from 94 to 34, with backtest recall unchanged at 12/12.
+Domains the outlet or agency owns score 0, and so do security proxies that rewrite every site to `<site>.mcas.ms` (Microsoft Defender for Cloud Apps). A real domain inside a subdomain must be that domain: `justice.gov.uk.example.com` holds the UK's justice.gov.uk, not justice.gov. The rules were tightened after two live runs, where plain-word agency names, outlet names that are ordinary words, two-letter names and gov-tech names caused most false alarms; those examples are now tests. On the 94 distinct names the live runs flagged, the second round cut what passes from 94 to 34, with backtest recall unchanged at 12/12.
 
 ## Data
 
 - `data/watchlist.csv`: 83 news outlets in Germany, France, the US and Ukraine. `labels` overrides the name taken from the domain (abcnews.go.com → abcnews). `common` marks outlets whose name is an ordinary word, or one letter from one (t-online / online).
+- `data/places.txt`: places for the made-up outlet rule, lowercase and without spaces (`newyork`).
 - `data/dotgov-federal.csv`: CISA's list of federal .gov domains ([cisagov/dotgov-data](https://github.com/cisagov/dotgov-data)).
 - `data/ground_truth.csv`: the 32 domains in the DOJ's 4 September 2024 Doppelganger seizure, as tabled by [CircleID](https://circleid.com/posts/a-dns-investigation-of-the-32-doppelganger-websites-seized-by-the-u.s-government) (list credited to The Hacker News). Not yet checked against the [affidavit](https://www.justice.gov/d9/2024-09/doppelganger_affidavit_9.4.24.pdf). `imitates_domain` is blank for sites with their own brand.
 - `data/crtsh.json`: every certificate crt.sh lists for the ground-truth domains (issuer, issue date, names), cached so the backtests rerun offline.

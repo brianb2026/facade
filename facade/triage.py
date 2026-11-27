@@ -8,16 +8,19 @@ import time
 import aiohttp
 
 from . import activity, campaigns, enrich, pages, store
+from .names import Screen
 
 log = logging.getLogger("facade.triage")
 ANALYST_SCORE = 60  # total needed to reach the analyst's queue
 
 
 def score(cand: dict, info: dict, real_ns: list[str], fetching: bool,
-          direct: pages.Page | None = None, social: pages.Page | None = None, ref: pages.Page | None = None):
-    """Returns (stage, total, evidence lines). Pure, so the scoring can be tested without the network."""
+          direct: pages.Page | None = None, social: pages.Page | None = None, ref: pages.Page | None = None,
+          home: str = ""):
+    """Returns (stage, total, evidence lines). Pure, so the scoring can be tested without the network.
+    home: the imitated outlet's own domain that both visits ended on, if they did."""
     top = cand["evidence"][0]
-    ev = [{"points": cand["score"], "why": f"Name: {top['why']} ({top['real']})"}]
+    ev = [{"points": cand["score"], "why": f"Name: {top['why']}" + (f" ({top['real']})" if top["real"] else "")}]
 
     def done(stage):
         return stage, sum(e["points"] for e in ev), ev
@@ -28,6 +31,9 @@ def score(cand: dict, info: dict, real_ns: list[str], fetching: bool,
         ev.append({"points": -cand["score"], "why": f"Same name servers as {top['real']}: owned by the outlet"})
         return done("owned")
     age = enrich.days_between(info.get("registered"), cand["first_seen"])
+    if top.get("kind") == "invented" and age is not None and age > 365:
+        ev.append({"points": -cand["score"], "why": f"Registered {age} days before this certificate: an established site, not a new outlet"})
+        return done("established")
     if age is not None and 0 <= age <= 7:
         ev.append({"points": 10, "why": f"Registered {age} days before its first certificate"})
     elif age is not None and 0 <= age <= 30:
@@ -36,6 +42,9 @@ def score(cand: dict, info: dict, real_ns: list[str], fetching: bool,
         return done("waiting-for-proxy")
     if direct.error and social.error:
         return done("fetch-failed")
+    if home:  # a defensive registration; a clone that cloaks would show social visitors something else
+        ev.append({"points": -sum(e["points"] for e in ev), "why": f"Every visitor is sent to {home}: owned by the outlet"})
+        return done("owned")
     page = social if not social.error and len(social.words) >= len(direct.words) else direct
     if page.status >= 400:
         return done("fetch-failed")
@@ -88,7 +97,16 @@ class Triage:
         self.saved_proxy = proxy  # set in the dashboard; otherwise HTTPS_PROXY, otherwise WARP when it runs
         self.refresh_proxy()
         self.refs: dict[str, tuple[list[str], pages.Page]] = {}  # real domain -> (name servers, home page)
+        self.screen = Screen()
         self.state = "stopped"
+
+    def home(self, cand: dict, *visits: pages.Page | None) -> str:
+        """The imitated outlet's own domain, when every visit ended there."""
+        ends = {pages.registrable(p.final_url) for p in visits if p and not p.error and p.status < 400}
+        if len(ends) != 1 or len(visits) != sum(1 for p in visits if p and not p.error and p.status < 400):
+            return ""
+        end = ends.pop()
+        return end if cand["evidence"][0]["imitates"] in self.screen.owners(end) else ""
 
     def refresh_proxy(self) -> None:
         self.proxy, self.proxy_source = pages.pick_proxy(self.saved_proxy)
@@ -118,7 +136,8 @@ class Triage:
         say(f"resolves to {', '.join(info['ips'][:3]) or 'nothing'}"
             + (f" on {info['asn']}" if info["asn"] else "")
             + (f"; registered {info['registered']} with {info['registrar'] or 'unknown registrar'}" if info.get("registered") else ""))
-        real_ns, ref = await self.reference(session, cand["evidence"][0]["real"])
+        real = cand["evidence"][0]["real"]
+        real_ns, ref = await self.reference(session, real) if real else ([], None)
         direct = social = None
         if self.fetching and info["ips"]:
             how = f"through {self.proxy_source}" if self.proxy else "directly from this machine"
@@ -128,7 +147,7 @@ class Triage:
             say(f"fetched again as a visitor from Facebook: {_describe(social)}")
         elif info["ips"]:
             say("page not fetched: no proxy (it waits until there is one)")
-        stage, total, ev = score(cand, info, real_ns, self.fetching, direct, social, ref)
+        stage, total, ev = score(cand, info, real_ns, self.fetching, direct, social, ref, self.home(cand, direct, social))
         page = social or direct
         details = {**info, "final_url": page.final_url if page else None, "chain": page.chain if page else [],
                    "title": page.title if page else None, "error": (page.error or (f"HTTP {page.status}" if page.status >= 400 else None)) if page else None,
@@ -137,6 +156,9 @@ class Triage:
         store.save_triage(self.db, reg, stage, total, ev, details)
         self.db.commit()
         say(f"result: {stage}, score {total}")
+        if stage == "analyst":
+            activity.add("hit", f"{reg} reached the analyst stage (score {total}): it's in the Review tab")
+            activity.notify(f"{reg} needs your eyes: score {total}")
         log.info("%-8s %3d %s", stage, total, reg)
 
     async def check_now(self, registrable: str) -> None:
@@ -168,7 +190,7 @@ class Triage:
                         if r["registrable"] not in tried][:limit]
                 if not rows:
                     self.state = f"finished {time.strftime('%H:%M')}: every candidate checked"
-                    activity.add("triage", "every candidate checked; triage stopped (press Start for new ones)")
+                    activity.add("triage", "every candidate checked; triage starts again when new ones arrive")
                     return
                 self.state = f"checking {len(rows)} candidate{'s' if len(rows) != 1 else ''}"
                 activity.add("triage", f"checking {len(rows)} candidate{'s' if len(rows) != 1 else ''}"

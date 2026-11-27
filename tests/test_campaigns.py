@@ -128,3 +128,13 @@ def test_busy_domains_sharing_some_renewal_days_do_not_link():
     busy |= {f"bg{i}.com": [cert(5000 + i, f"2024-{1 + i % 12:02d}-{1 + i % 27:02d}")] for i in range(30)}
     edges, _ = campaigns.link_graph(backtest.certificate_rows(busy))
     assert ("x.com", "y.com") not in edges
+
+
+def test_coincidences_alone_do_not_link_and_error_pages_say_nothing():
+    rows = background() + [
+        {**row("w1.top", registrar="Big Registrar"), "issuer": "ZeroSSL", "first_seen": "2026-11-24T01:00:00"},
+        {**row("w2.top", registrar="Big Registrar"), "issuer": "ZeroSSL", "first_seen": "2026-11-24T09:00:00"},  # same day + registrar
+        {**row("e1.top", template="cf522", icon="ef" * 32), "stage": "fetch-failed"},
+        {**row("e2.top", template="cf522", icon="ef" * 32), "stage": "fetch-failed"},                         # Cloudflare's 522 page
+    ]
+    assert campaigns.link_graph(rows)[0] == {}

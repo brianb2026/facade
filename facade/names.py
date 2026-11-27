@@ -19,6 +19,24 @@ _extract = tldextract.TLDExtract(suffix_list_urls=())
 # Security proxies that rewrite every site to <site>.<suffix>: Microsoft Defender for Cloud Apps (mcas.ms and variants).
 PROXIES = re.compile(r"(admin-)?mcas(-gov)?(-df)?\.ms")
 
+# Words a made-up local or national outlet is named with: "DC Weekly", "Chicago Chronicle", "The London Herald".
+NEWS_WORDS = ("times", "herald", "chronicle", "gazette", "tribune", "post", "news", "daily", "weekly", "today",
+              "journal", "observer", "courier", "dispatch", "reporter", "report", "inquirer", "sentinel", "press",
+              "ledger", "monitor", "bulletin", "review", "telegraph", "express", "voice", "insider", "wire", "digest",
+              "standard", "register", "beacon", "examiner", "record", "mirror", "star", "leader", "globe", "eagle")
+INVENTED_POINTS = 15  # enough to become a candidate; triage decides on registration age and shared infrastructure
+
+
+def target(ev: dict) -> str:
+    """"Le Monde (lemonde.fr)", or "a made-up news outlet" when there is no real site."""
+    return f"{ev['imitates']} ({ev['real']})" if ev.get("real") else ev["imitates"]
+
+
+def load_places(data: Path = DATA) -> frozenset[str]:
+    with open(data / "places.txt", encoding="utf-8") as f:
+        return frozenset(w for line in f if not line.startswith("#") for w in line.split())
+
+
 # shortcut: a hand-picked subset of Unicode TR39 confusables; load the full confusables.txt in phase 1.
 _CONFUSABLES = str.maketrans({
     "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "і": "i", "ј": "j",
@@ -114,11 +132,36 @@ class Screen:
                 self.typo_index.setdefault(d, set()).add(lab)
         # Agency names are often plain words ("energy", "justice"), so "name plus words" is for outlets only.
         # shortcut: names under 5 letters (cnn, bild) are skipped here to avoid word noise; revisit with real misses.
+        self.places = load_places()
         self.contain_labels = {lab for lab in self.by_label
                                if len(lab) >= 5 and any(t.kind == "news" for t in self.by_label[lab])}
 
+    def invented(self, label: str) -> str:
+        """"dc + weekly" when a name is a place plus news words (thelondonchronicle, dc-weekly, times-of-london)."""
+        flat = label.replace("-", "").removeprefix("the")
+        words, rest = [], flat
+        for _ in range(2):  # up to two news words at the end: chicagodailynews
+            w = next((w for w in NEWS_WORDS if rest.endswith(w) and len(rest) > len(w)), None)
+            if not w:
+                break
+            words.insert(0, w)
+            rest = rest[:-len(w)]
+        if words and rest in self.places:
+            return f"{rest} + {' '.join(words)}"
+        w = next((w for w in NEWS_WORDS if flat.startswith(w)), None)  # timesoflondon, newsohio
+        if w:
+            place = flat[len(w):].removeprefix("of")
+            if place in self.places:
+                return f"{w} + {place}"
+        return ""
+
     def owns(self, name: str) -> bool:
         return _registrable(normalize(name)) in self.owned
+
+    def owners(self, name: str) -> set[str]:
+        """The outlets or agencies that own this name's domain, e.g. {"ABC News"} for abcnews.go.com."""
+        key = self.owned.get(_registrable(normalize(name)))
+        return {t.name for t in self.by_label.get(key, []) if name and _registrable(normalize(name)) in t.owned}
 
     def check(self, name: str) -> dict:
         domain = normalize(name)
@@ -186,6 +229,10 @@ class Screen:
                 "points": points, "why": why, "imitates": t.name, "kind": t.kind,
                 "real": sorted(t.owned)[0],
             })
+        made_up = self.invented(label) if not result["evidence"] else ""  # a watched outlet's name explains it better
+        if made_up:
+            result["evidence"].append({"points": INVENTED_POINTS, "why": f"made-up outlet name ({made_up})",
+                                       "imitates": "a made-up news outlet", "kind": "invented", "real": ""})
         if result["evidence"]:
             result["score"] = result["evidence"][0]["points"]
         return result

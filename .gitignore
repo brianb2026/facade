@@ -7,3 +7,4 @@ __pycache__/
 .claude/
 dist/
 reports/
+screens/

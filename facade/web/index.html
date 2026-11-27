@@ -99,6 +99,15 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
 .proxy-input { width: 230px; font-family: var(--mono); font-size: 11px; height: 22px; }
 .ok { color: var(--ok); }
 #camp-detail { width: 520px; flex: none; }
+.summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 8px; }
+.summary div { border: 1px solid var(--line); padding: 4px 6px; } .summary b { display: block; font: 600 16px var(--mono); }
+.scorebar { display: flex; height: 12px; border: 1px solid var(--line); position: relative; margin: 6px 0 2px; background: #FAFAFA; }
+.scorebar span { height: 100%; } .scorebar i { position: absolute; top: -3px; bottom: -3px; border-left: 2px dashed var(--critical); }
+.legend span { margin-right: 10px; } .legend b { display: inline-block; width: 9px; height: 9px; margin-right: 3px; vertical-align: -1px; }
+.diff td { vertical-align: top; width: 50%; font-size: 11px; } .diff .changed { background: #FFF6DA; } .diff .added { background: #F3D9D6; }
+.diff .left { color: var(--dim); } del { background: #E6EEF9; text-decoration: line-through; } ins { background: #F3D9D6; text-decoration: none; }
+.shot { max-width: 100%; border: 1px solid var(--line); }
+#review-rows tr.cur { outline: 2px solid var(--accent, #1F3F6E); outline-offset: -2px; }
 @media (max-width: 1100px) { #camp-detail { width: 420px; } }
 @media (max-width: 900px) { .view.on { flex-direction: column; } #detail, #camp-detail, #spread-detail, #disc-pane { width: auto; } }
 </style>
@@ -111,6 +120,8 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
            placeholder="Go to a domain, campaign or address  (Ctrl+K)">
   </div>
   <div class="bar">
+    <button class="tb primary" id="run-all" title="Start or stop the collector, Bluesky and Telegram together; triage follows the collector by itself">Run</button>
+    <span class="sep"></span>
     <span class="dot" id="c-dot"></span><b>Collector</b>
     <button class="tb" id="c-btn">Start</button>
     <span id="c-text" class="dim">stopped</span>
@@ -123,6 +134,10 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
     <span class="dot" id="b-dot"></span><b>Bluesky</b>
     <button class="tb" id="b-btn">Start</button>
     <span id="b-text" class="dim">stopped</span>
+    <span class="sep"></span>
+    <span class="dot" id="g-dot"></span><b>Telegram</b>
+    <button class="tb" id="g-btn">Start</button>
+    <span id="g-text" class="dim">stopped</span>
   </div>
   <div class="bar" style="padding-top:0">
     <b>Proxy</b>
@@ -133,6 +148,7 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
   </div>
   <nav class="tabs">
     <button class="tab on" data-view="v-live">Live</button>
+    <button class="tab" data-view="v-review">Review <span id="review-n" class="mono"></span></button>
     <button class="tab" data-view="v-cands">Candidates</button>
     <button class="tab" data-view="v-camps">Campaigns</button>
     <button class="tab" data-view="v-spread">Spread</button>
@@ -148,10 +164,14 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
   <section class="view on" id="v-live">
     <div class="pane" style="flex:1.4">
       <div class="pane-head"><h2>What FACADE is doing</h2><span class="dim">newest first · hits, triage steps and errors as they happen</span></div>
-      <div class="banner dim">FACADE reads Certificate Transparency logs, checks the domains it finds, and (with Bluesky started) watches Bluesky's public feed for posts linking to them. Telegram, Meta's Ad Library and Mastodon need your own accounts and are not connected yet.</div>
-      <div class="scroll"><ul class="feed" id="feed"></ul><div class="empty" id="feed-empty">Nothing yet. Start the collector and triage above.</div></div>
+      <div class="banner dim">Press <b>Run</b>: FACADE reads Certificate Transparency logs, checks every new domain it finds (triage starts by itself), and watches Bluesky and the Telegram channels you list under Spread for posts linking to them. Anything worth your eyes lands in the Review tab. New here? <span class="mono">make demo</span> opens a made-up campaign to explore.</div>
+      <div class="scroll"><ul class="feed" id="feed"></ul><div class="empty" id="feed-empty">Nothing yet. Press Run above.</div></div>
     </div>
     <div class="col" style="flex:1">
+      <div class="pane" style="flex:none">
+        <div class="pane-head"><h2>Last 24 hours</h2></div>
+        <div class="summary" id="summary"></div>
+      </div>
       <div class="pane" style="flex:1.6">
         <div class="pane-head"><h2>Certificate Transparency logs</h2><span class="dim" id="logs-sum"></span></div>
         <div class="scroll">
@@ -162,6 +182,18 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
       <div class="pane" style="flex:1">
         <div class="pane-head"><h2>Names going by</h2><span class="dim">1 in 97 of the names being screened</span></div>
         <div class="scroll"><ul class="ticker" id="ticker"></ul></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="view" id="v-review">
+    <div class="pane" style="flex:1">
+      <div class="pane-head"><h2>Needs your eyes</h2><span class="dim mono" id="review-count"></span>
+        <span class="dim">keys: <b>j</b>/<b>k</b> move · <b>Enter</b> open · <b>c</b> confirmed · <b>f</b> false positive · <b>i</b> investigating · <b>s</b> skip</span>
+        <span id="review-msg" class="dim"></span></div>
+      <div class="scroll">
+        <table><thead><tr><th>Domain</th><th>Imitates</th><th>Stage</th><th>Score</th><th>Why it's here</th><th>Registered</th><th>Title</th></tr></thead><tbody id="review-rows"></tbody></table>
+        <div class="empty" id="review-empty">Nothing to review. Domains land here when they reach the analyst stage, join a campaign of three or more, are new made-up outlets, come from a seed, or are newly registered and score 40+.</div>
       </div>
     </div>
   </section>
@@ -206,11 +238,16 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
 
   <section class="view" id="v-spread">
     <div class="pane" style="flex:1">
-      <div class="pane-head"><h2>Shared on Bluesky</h2><span class="dim mono" id="spread-count"></span>
+      <div class="pane-head"><h2>Shared on Bluesky and Telegram</h2><span class="dim mono" id="spread-count"></span>
         <span class="dim">public posts linking to candidate domains</span></div>
+      <div class="bar" style="padding:6px 8px">
+        <b>Telegram channels</b>
+        <input class="proxy-input" id="tg-channels" style="flex:1" aria-label="Public Telegram channels to watch" placeholder="public channel names, e.g. @somechannel t.me/another">
+        <button class="tb" id="tg-save">Save</button><span class="dim" id="tg-msg">read from t.me/s/ every 5 minutes; no account needed</span>
+      </div>
       <div class="scroll">
         <table><thead><tr><th>Domain</th><th>Posts</th><th>Accounts</th><th>First</th><th>Last</th><th>Campaign</th></tr></thead><tbody id="spread-rows"></tbody></table>
-        <div class="empty" id="spread-empty">No posts yet. Start Bluesky above: every public post that links to a candidate domain, directly or through a URL shortener, appears here.</div>
+        <div class="empty" id="spread-empty">No posts yet. Start Bluesky or Telegram above (or press Run): every public post that links to a candidate domain, directly or through a URL shortener, appears here.</div>
       </div>
     </div>
     <div class="pane" id="spread-detail">
@@ -223,7 +260,13 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
     <div class="pane" style="flex:1">
       <div class="pane-head"><h2>Sweep indicators</h2><button class="tb primary" id="hunt-run">Sweep</button>
         <span class="dim" id="hunt-sum">paste indicators from a report: domains, URLs, addresses, tracking IDs, icon hashes; defanged is fine</span></div>
-      <div style="padding:8px"><textarea id="hunt-in" rows="5" aria-label="Indicators to sweep" placeholder="hxxps://lemonde[.]ltd/article, 203.0.113[.]5, UA-1234567-1"></textarea></div>
+      <div style="padding:8px"><textarea id="hunt-in" rows="5" aria-label="Indicators to sweep" placeholder="hxxps://lemonde[.]ltd/article, 203.0.113[.]5, UA-1234567-1"></textarea>
+        <div style="margin-top:6px; display:flex; gap:6px; align-items:center; flex-wrap:wrap">
+          <button class="tb" id="seed-run">Add as seeds</button>
+          <input class="proxy-input" id="seed-source" style="width:260px" aria-label="Where these come from" placeholder="source, e.g. DFRLab report, 2026-11-20">
+          <label class="dim"><input type="checkbox" id="seed-pivot" checked> pivot to related domains (crt.sh, urlscan.io)</label>
+          <span class="dim" id="seed-msg">known campaign domains become candidates; FACADE triages them and looks for more run the same way</span>
+        </div></div>
       <div class="scroll"><table><thead><tr><th>Indicator</th><th>Kind</th><th>Seen as</th><th>Domain</th><th>Stage</th><th>Score</th><th>Campaign</th></tr></thead><tbody id="hunt-rows"></tbody></table></div>
     </div>
   </section>
@@ -287,15 +330,17 @@ example.com</textarea></div>
 
 <script>
 const $ = s => document.querySelector(s);
-const STAGES = ["analyst", "compared", "waiting-for-proxy", "no-dns", "fetch-failed", "parked", "owned"];
+const STAGES = ["analyst", "compared", "waiting-for-proxy", "no-dns", "fetch-failed", "parked", "owned", "established"];
+const tgt = e => e.real ? `${e.imitates} (${e.real})` : e.imitates;   // "Le Monde (lemonde.fr)", or "a made-up news outlet"
 const VERDICTS = ["new", "investigating", "confirmed", "false-positive"];
 const STAGE_HELP = {
-  untriaged: "Found in a certificate; triage hasn't looked at it yet. Start triage (it stops by itself when every candidate is checked), or press Re-check now.",
+  untriaged: "Found in a certificate; triage hasn't looked at it yet. While the collector runs, triage starts by itself (highest name scores first); or press Re-check now.",
   "no-dns": "The name doesn't point anywhere yet (fake sites are often set up later). Checked again every 6 hours.",
   "waiting-for-proxy": "DNS, hosting and registration are checked. The page itself is only fetched through a proxy, so it stays here until there is one: turn on Cloudflare WARP in proxy mode (found automatically), enter one in the Proxy box, or tick “fetch suspect pages directly”. Then start triage.",
   "fetch-failed": "The page could not be loaded. Tried again every 6 hours.",
   parked: "A for-sale, parked or empty page. Nothing to compare.",
-  owned: "Same name servers as the real outlet, so it is most likely the outlet's own domain.",
+  owned: "The outlet's own domain: it uses the outlet's name servers, or every visitor is sent on to the outlet's real site.",
+  established: "A made-up-outlet name, but registered over a year before this certificate: an established site, not a new fake.",
   compared: "Compared with the real outlet; score under 60, so probably unrelated.",
   analyst: "Score 60 or more: looks like an impersonation. Review it and set a verdict.",
 };
@@ -366,6 +411,14 @@ async function refreshStatus() {
   $("#b-text").textContent = b.error ? "stopped: " + b.error : b.state;
   $("#b-text").className = b.error ? "err" : "dim";
   $("#s-bposts").textContent = b.stats.posts.toLocaleString(); $("#s-bmatch").textContent = b.stats.matches.toLocaleString();
+  const g = status.telegram;
+  $("#g-dot").className = "dot " + (g.error ? "err" : g.running ? "on" : "");
+  $("#g-btn").textContent = g.running ? "Stop" : "Start";
+  $("#g-btn").className = "tb " + (g.running ? "stop" : "primary");
+  $("#g-text").textContent = g.error ? "stopped: " + g.error : g.running ? g.state : g.channels.length ? `stopped · ${g.channels.length} channels` : "stopped · no channels yet";
+  $("#g-text").className = g.error ? "err" : "dim";
+  $("#run-all").textContent = status.running_all ? "Stop all" : "Run";
+  $("#run-all").className = "tb " + (status.running_all ? "stop" : "primary");
   renderLive(c);
   const sc = $("#log-scroll"), atEnd = sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4;
   $("#log").textContent = status.log.join("\n");
@@ -389,6 +442,8 @@ function renderLive(c) {
   $("#ticker").replaceChildren(...c.recent_names.slice().reverse().map(n => el("li", {}, n)));
 }
 
+$("#run-all").onclick = () => api(`/api/all/${status?.running_all ? "stop" : "start"}`, {}).then(refreshStatus);
+$("#g-btn").onclick = () => api(`/api/telegram/${status?.telegram.running ? "stop" : "start"}`, {}).then(refreshStatus);
 $("#b-btn").onclick = () => api(`/api/bluesky/${status?.bluesky.running ? "stop" : "start"}`, {}).then(refreshStatus);
 $("#c-btn").onclick = () => api(`/api/collector/${status?.collector.running ? "stop" : "start"}`, {}).then(refreshStatus);
 $("#t-btn").onclick = () => api(`/api/triage/${status?.triage.running ? "stop" : "start"}`, { direct: $("#direct").checked }).then(refreshStatus);
@@ -434,7 +489,7 @@ async function refreshCandidates() {
                       onclick: () => select(r.registrable) },
       el("td", { class: "mono" }, r.first_seen.slice(0, 16).replace("T", " ")),
       el("td", { class: "mono" }, r.name),
-      el("td", {}, r.evidence[0].real),
+      el("td", {}, r.evidence[0].real || r.evidence[0].imitates),
       el("td", {}, el("span", { class: "stage " + (r.stage || ""), title: STAGE_HELP[r.stage || "untriaged"] }, r.stage || "untriaged")),
       el("td", { class: "num" + (score >= 60 ? " hot" : "") }, score),
       el("td", {}, r.verdict || ""),
@@ -467,7 +522,7 @@ function renderDetail(r) {
   state.rendered = JSON.stringify(r);
   const domain = r.registrable, d = r.details || {}, stage = r.stage || "untriaged";
   const host = r.name.replace(/^\*\./, "");
-  const evidence = r.triage_evidence || r.evidence.slice(0, 1).map(e => ({ points: e.points, why: `Name: ${e.why} (${e.real})` }));
+  const evidence = r.triage_evidence || r.evidence.slice(0, 1).map(e => ({ points: e.points, why: `Name: ${e.why}` + (e.real ? ` (${e.real})` : "") }));
   const total = r.total ?? r.score;
   const note = el("input", { type: "text", value: r.note || "", placeholder: "what you checked", style: "width:100%" });
   const said = el("span", { class: "dim" });
@@ -485,15 +540,16 @@ function renderDetail(r) {
   $("#detail-body").replaceChildren(...[
     el("div", {}, el("h3", {}, host),
       el("div", { style: "margin-top:4px" }, el("span", { class: "stage " + stage }, stage), " ",
-        el("b", { class: total >= 60 ? "hot" : "" }, `score ${total}`), el("span", { class: "dim" }, ` · imitates ${r.evidence[0].imitates} (${r.evidence[0].real})`)),
+        el("b", { class: total >= 60 ? "hot" : "" }, `score ${total}`), el("span", { class: "dim" }, ` · imitates ${tgt(r.evidence[0])}`)),
       el("p", { class: "dim", style: "margin:6px 0 0" }, STAGE_HELP[stage])),
     el("div", {},
       el("button", { class: "tb", onclick: () => { recheckMsg.textContent = "re-checking; follow it in the Live tab"; api("/api/recheck", { domain }).catch(e => recheckMsg.textContent = e.message); } }, "Re-check now"), " ",
       el("button", { class: "tb", onclick: () => navigator.clipboard.writeText(domain.replace(/\./g, "[.]")).then(() => recheckMsg.textContent = "copied " + domain.replace(/\./g, "[.]")).catch(() => recheckMsg.textContent = domain.replace(/\./g, "[.]")) }, "Copy defanged"), " ",
       recheckMsg),
-    el("div", { class: "section" }, el("h4", {}, "Why it scored"), evidenceList(evidence)),
+    el("div", { class: "section" }, el("h4", {}, "Why it scored"), scoreBar(evidence, total), evidenceList(evidence)),
+    evidenceTools(r),
     r.evidence.length > 1 ? el("div", { class: "section" }, el("h4", {}, "Other name matches"),
-      evidenceList(r.evidence.slice(1).map(e => ({ points: e.points, why: `${e.why}: ${e.imitates} (${e.real})` })))) : null,
+      evidenceList(r.evidence.slice(1).map(e => ({ points: e.points, why: `${e.why}: ${tgt(e)}` })))) : null,
     el("div", { class: "section" }, el("h4", {}, "Certificate"),
       kv([["First seen", r.first_seen.replace("T", " ")], ["Last seen", r.last_seen.replace("T", " ")], ["Certificates", r.certs],
           ["Issuer", r.issuer], ["Log", r.log]])),
@@ -554,12 +610,12 @@ async function openCampaign(id, switchTab = true) {
     el("h3", {}, d.id),
     el("div", { class: "dim" }, `${d.members.length} domains · ${d.edges.length} links`),
     graph(d.members, d.edges),
-    el("div", {}, el("a", { href: "#", onclick: ev => { ev.preventDefault(); openSpread({ campaign: d.id }, `campaign ${d.id}`); } }, "Who shared this campaign's sites on Bluesky"),
+    el("div", {}, el("a", { href: "#", onclick: ev => { ev.preventDefault(); openSpread({ campaign: d.id }, `campaign ${d.id}`); } }, "Who shared this campaign's sites"),
       " · ", el("a", { href: "#", onclick: ev => { ev.preventDefault(); openReport(d.id); } }, "Write report")),
     el("div", { class: "section" }, el("h4", {}, "Domains"),
       el("table", { class: "fit" }, el("tbody", {}, ...d.members.map(m => el("tr", {},
         el("td", { class: "mono" }, el("a", { href: "#", onclick: ev => { ev.preventDefault(); openCandidate(m.registrable); } }, m.registrable)),
-        el("td", {}, m.evidence[0].real), el("td", {}, el("span", { class: "stage " + (m.stage || "") }, m.stage || "untriaged")),
+        el("td", {}, m.evidence[0].real || m.evidence[0].imitates), el("td", {}, el("span", { class: "stage " + (m.stage || "") }, m.stage || "untriaged")),
         el("td", { class: "num" }, m.total ?? m.score), el("td", {}, m.verdict || "")))))),
     el("div", { class: "section" }, el("h4", {}, "Why they are linked"),
       ...d.edges.map(e => el("div", { style: "margin-bottom:6px" },
@@ -633,7 +689,7 @@ async function refreshShares() {
 }
 function sharedLine(domain) {
   const r = shareCounts.find(x => x.registrable === domain);
-  return r ? el("div", { style: "margin-top:4px" }, `Shared on Bluesky: ${r.posts} post${r.posts > 1 ? "s" : ""} by ${r.accounts} account${r.accounts > 1 ? "s" : ""} `,
+  return r ? el("div", { style: "margin-top:4px" }, `Shared on Bluesky or Telegram: ${r.posts} post${r.posts > 1 ? "s" : ""} by ${r.accounts} account${r.accounts > 1 ? "s" : ""} `,
     el("a", { href: "#", onclick: ev => { ev.preventDefault(); openSpread({ domain }, domain); } }, "see who")) : null;
 }
 
@@ -642,8 +698,10 @@ async function openSpread(query, label) {
   const r = await api("/api/spread?" + new URLSearchParams(query));
   const name = a => r.accounts[a]?.handle ? "@" + r.accounts[a].handle : a.slice(0, 20) + "…";
   const inNet = new Set(r.networks.flat());
-  const profile = a => `https://bsky.app/profile/${encodeURIComponent(r.accounts[a]?.handle || a)}`;
-  const postLink = p => { const [, , did, , rkey] = p.post_id.split("/"); return `https://bsky.app/profile/${encodeURIComponent(did)}/post/${encodeURIComponent(rkey)}`; };
+  const profile = a => a.startsWith("tg:") ? `https://t.me/${encodeURIComponent(a.slice(3))}`
+    : `https://bsky.app/profile/${encodeURIComponent(r.accounts[a]?.handle || a)}`;
+  const postLink = p => { if (p.post_id.startsWith("https://t.me/")) return p.post_id;
+    const [, , did, , rkey] = p.post_id.split("/"); return `https://bsky.app/profile/${encodeURIComponent(did)}/post/${encodeURIComponent(rkey)}`; };
   const accounts = [...new Set(r.posts.map(p => p.account))];
   $("#spread-body").replaceChildren(
     el("h3", {}, label),
@@ -771,6 +829,112 @@ $("#disc-check").onclick = async () => {
   loadDisclosure();
 };
 
+// ---- score bar: where the points came from, against the analyst line at 60
+const PARTS = [["name", "Name", "#1F3F6E", w => w.startsWith("Name:")], ["reg", "Registration", "#7A5C00", w => w.startsWith("Registered")],
+  ["page", "Copies the page", "#B3261E", w => /^(Shares|Page structure|Same site icon|Title names)/.test(w)],
+  ["behave", "Behaviour", "#6B3FA0", w => /^(Cloaked|Redirects)/.test(w)]];
+function scoreBar(evidence, total) {
+  const max = Math.max(80, total), sums = PARTS.map(([, label, color, test]) => [label, color,
+    evidence.filter(e => e.points > 0 && test(e.why)).reduce((a, e) => a + e.points, 0)]);
+  const bar = el("div", { class: "scorebar", title: `${total} of the 60 points the analyst queue needs` },
+    ...sums.filter(([, , n]) => n > 0).map(([label, color, n]) => {
+      const s = el("span", { title: `${label}: ${n}` }); s.style.width = `${100 * n / max}%`; s.style.background = color; return s; }),
+    (() => { const i = el("i", { title: "analyst stage: 60" }); i.style.left = `${100 * 60 / max}%`; return i; })());
+  return el("div", {}, bar, el("div", { class: "legend dim" }, ...sums.filter(([, , n]) => n > 0).map(([label, color, n]) => {
+    const b = el("b"); b.style.background = color; return el("span", {}, b, `${label} ${n}`); }), el("span", {}, `· dashed line: analyst stage at 60`)));
+}
+
+// ---- evidence: screenshot, Wayback Machine, copied-article diff
+function evidenceTools(r) {
+  const domain = r.registrable, msg = el("span", { class: "dim" }), shown = el("div");
+  const realUrl = el("input", { type: "text", placeholder: r.evidence[0].real ? `real article (default: same path on ${r.evidence[0].real})` : "the real article's address", style: "width:100%" });
+  const suspectUrl = el("input", { type: "text", value: (r.details || {}).final_url || "", placeholder: "suspect article address", style: "width:100%" });
+  const diffOut = el("div");
+  const busy = (t, p) => { msg.textContent = t; msg.className = "dim"; return p.catch(e => { msg.textContent = e.message; msg.className = "err"; }); };
+  const load = () => api("/api/evidence?" + new URLSearchParams({ domain })).then(rows => shown.replaceChildren(...rows.map(e =>
+    e.kind === "screenshot" ? el("div", {}, el("div", { class: "dim" }, `screenshot ${e.at} UTC (taken through the proxy, scripts off)`),
+        el("img", { class: "shot", alt: `screenshot of ${domain}`, src: `/api/screenshot?domain=${encodeURIComponent(domain)}&t=${encodeURIComponent(e.at)}` }))
+      : el("div", {}, "Wayback Machine copy: ", el("a", { href: e.value, target: "_blank", rel: "noopener noreferrer" }, e.value), el("span", { class: "dim" }, ` (${e.at} UTC)`)))));
+  load();
+  return el("div", { class: "section" }, el("h4", {}, "Evidence"),
+    el("div", {},
+      el("button", { class: "tb", onclick: () => busy("taking a screenshot through the proxy…", api("/api/evidence/screenshot", { domain }).then(() => { msg.textContent = "done"; load(); })) }, "Screenshot"), " ",
+      el("button", { class: "tb", title: "Publishes this address to the public Wayback Machine", onclick: () => busy("asking the Wayback Machine to save it (up to 3 minutes)…", api("/api/evidence/wayback", { domain }).then(() => { msg.textContent = "saved"; load(); })) }, "Save to Wayback Machine"), " ", msg),
+    el("details", { style: "margin-top:6px" }, el("summary", {}, "Compare an article with the real one"),
+      el("div", { class: "dim" }, "Clones copy a real article and rewrite parts of it. The suspect page is fetched through the proxy, the real one directly."),
+      suspectUrl, realUrl,
+      el("button", { class: "tb", onclick: () => busy("fetching both articles…", api("/api/evidence/diff", { domain, url: suspectUrl.value.trim(), real_url: realUrl.value.trim() })
+        .then(d => { msg.textContent = ""; diffOut.replaceChildren(articleDiff(d)); })) }, "Compare"), diffOut),
+    shown);
+}
+function articleDiff(d) {
+  const words = parts => el("span", {}, ...parts.flatMap(([op, t]) => [op === "=" ? t : el(op === "+" ? "ins" : "del", {}, t), " "]));
+  return el("div", {},
+    el("div", {}, el("b", {}, `${Math.round(d.copied * 100)}% of the suspect's paragraphs come from the real article`),
+      el("span", { class: "dim" }, ` · ${d.changed} rewritten · ${d.added} added`)),
+    el("table", { class: "diff" }, el("thead", {}, el("tr", {}, el("th", {}, "Real: " + d.real_url), el("th", {}, "Suspect: " + d.suspect_url.replace(/\./g, "[.]")))),
+      el("tbody", {}, ...d.rows.filter(r => r.op !== "same").map(r => el("tr", { class: r.op === "left out" ? "left" : r.op },
+        el("td", {}, r.op === "changed" ? words(r.words.filter(([op]) => op !== "+")) : r.real),
+        el("td", {}, r.op === "changed" ? words(r.words.filter(([op]) => op !== "-")) : r.suspect))))),
+    el("div", { class: "dim" }, `${d.rows.filter(r => r.op === "same").length} paragraphs identical (not shown). Highlighted: what the suspect changed or added.`));
+}
+
+// ---- review queue
+const rv = { rows: [], cur: 0 };
+async function refreshReview() {
+  rv.rows = await api("/api/review");
+  rv.cur = Math.min(rv.cur, Math.max(rv.rows.length - 1, 0));
+  $("#review-n").textContent = rv.rows.length ? `(${rv.rows.length})` : "";
+  $("#review-count").textContent = `${rv.rows.length} waiting`;
+  $("#review-empty").hidden = rv.rows.length > 0;
+  $("#review-rows").replaceChildren(...rv.rows.map((r, i) => el("tr", { class: i === rv.cur ? "cur" : "", onclick: () => { rv.cur = i; refreshReviewMarks(); }, ondblclick: () => openCandidate(r.registrable) },
+    el("td", { class: "mono" }, r.registrable), el("td", {}, r.evidence[0].real || r.evidence[0].imitates),
+    el("td", {}, el("span", { class: "stage " + r.stage }, r.stage)), el("td", { class: "num" + (r.total >= 60 ? " hot" : "") }, r.total),
+    el("td", {}, r.review_reason), el("td", { class: "mono" }, (r.details || {}).registered || ""), el("td", { class: "dim" }, (r.details || {}).title || ""))));
+}
+function refreshReviewMarks() {
+  document.querySelectorAll("#review-rows tr").forEach((tr, i) => tr.classList.toggle("cur", i === rv.cur));
+  document.querySelectorAll("#review-rows tr")[rv.cur]?.scrollIntoView({ block: "nearest" });
+}
+document.addEventListener("keydown", async ev => {
+  if (!$("#v-review").classList.contains("on") || ev.target.closest("input, textarea") || ev.ctrlKey || ev.metaKey) return;
+  const r = rv.rows[rv.cur], verdict = { c: "confirmed", f: "false-positive", i: "investigating" }[ev.key];
+  if (ev.key === "j" || ev.key === "ArrowDown") { rv.cur = Math.min(rv.cur + 1, rv.rows.length - 1); refreshReviewMarks(); }
+  else if (ev.key === "k" || ev.key === "ArrowUp") { rv.cur = Math.max(rv.cur - 1, 0); refreshReviewMarks(); }
+  else if (ev.key === "s") { rv.cur = Math.min(rv.cur + 1, rv.rows.length - 1); refreshReviewMarks(); }
+  else if (ev.key === "Enter" && r) openCandidate(r.registrable);
+  else if (verdict && r) {
+    await api("/api/label", { domain: r.registrable, verdict, note: "from the Review tab" });
+    $("#review-msg").textContent = `${r.registrable}: ${verdict}`;
+    refreshReview(); refreshStatus();
+  } else return;
+  ev.preventDefault();
+});
+
+// ---- last 24 hours
+async function refreshSummary() {
+  const s = await api("/api/summary");
+  const box = (n, label, onclick) => el("div", onclick ? { style: "cursor:pointer", onclick } : {}, el("b", {}, n.toLocaleString()), el("span", { class: "dim" }, label));
+  $("#summary").replaceChildren(box(s.candidates, "new candidates"), box(s.triaged, "checked"), box(s.analyst, "reached analyst stage"),
+    box(s.to_review, "waiting for review", () => showTab("v-review")), box(s.campaigns, "new campaigns"), box(s.shares, "shares found"),
+    box(s.takedowns, "taken down"));
+}
+
+// ---- telegram channels and seeds
+api("/api/telegram/channels").then(r => $("#tg-channels").value = r.channels.map(c => "@" + c).join(" "));
+$("#tg-save").onclick = async () => {
+  const r = await api("/api/telegram/channels", { channels: $("#tg-channels").value });
+  $("#tg-channels").value = r.channels.map(c => "@" + c).join(" ");
+  $("#tg-msg").textContent = r.channels.length ? `watching ${r.channels.length} channels (start Telegram above)` : "no valid channel names";
+};
+$("#seed-run").onclick = async () => {
+  try {
+    await api("/api/seeds", { text: $("#hunt-in").value, source: $("#seed-source").value.trim(), pivot: $("#seed-pivot").checked });
+    $("#seed-msg").textContent = "adding seeds: triage, pivots and campaign linking run now; follow them in the Live tab";
+    $("#seed-msg").className = "dim";
+  } catch (e) { $("#seed-msg").textContent = e.message; $("#seed-msg").className = "err"; }
+};
+
 // ---- ? help on every pane
 const HELP = {
   "What FACADE is doing": "Everything happening right now, newest first: hits (a new certificate whose name looks like a watched outlet), each triage step, Bluesky shares, and errors such as a log rate-limiting FACADE.",
@@ -782,10 +946,13 @@ const HELP = {
   "Campaign": "The selected campaign: a graph of its domains and links, why each pair is linked (weights add up to 3 or more), searches that find more of its infrastructure, and its history.",
   "Shared on Bluesky": "Candidate domains that public Bluesky posts linked to, directly or through a URL shortener. Start Bluesky in the top bar to watch the public feed.",
   "Who shared it": "The rhythm chart has one row per account and time across; shaded stripes mark the same link posted by two accounts within a minute. Accounts are linked as coordinated when that happens at least twice, or they post near-identical text at least twice.",
-  "Sweep indicators": "Paste indicators from someone else's report, defanged or not. FACADE lists which it has seen: as a candidate, an address, a tracking ID, a site icon, a redirect, or a Bluesky share.",
+  "Sweep indicators": "Paste indicators from someone else's report, defanged or not. Sweep lists which FACADE has seen: as a candidate, an address, a tracking ID, a site icon, a redirect, or a share. Add as seeds makes the domains candidates and pivots from them: other names on their certificates (crt.sh) and pages on their addresses, icon or tracking IDs (urlscan.io).",
   "Backtest: domains the DOJ seized from Doppelganger": "How the name screen does on 32 domains seized by the US Justice Department in September 2024, how early their first certificates appeared, and whether they link into campaigns on certificate history alone.",
   "Screen names": "Try the name screen on any names: each line of evidence, its points, and what it imitates. 15 or more passes to triage.",
   "Log": "Technical messages from the collector and triage, newest last.",
+  "Last 24 hours": "What happened in the last day: new candidates, how many were checked, any that reached the analyst stage, the review queue, new campaigns, shares and takedowns. Click “waiting for review” to open the queue.",
+  "Needs your eyes": "The short list worth a person's look: analyst-stage domains, members of campaigns with three or more domains, new made-up outlets, seeds and their pivots, and newly registered domains scoring 40 or more. Each verdict you give also measures FACADE's precision. Domains you've decided on leave the list.",
+  "Shared on Bluesky and Telegram": "Candidate domains that public Bluesky posts, or posts in the Telegram channels you list, linked to, directly or through a URL shortener. Telegram channels are read from their public web preview, with no account.",
   "Report": "A finished-intelligence draft built from the evidence: bottom line up front, key judgments with stated confidence, alternative explanations, evidence, tactics (DISARM and ATT&CK), defanged indicators and gaps. Edit it, Save, and review every judgment before sharing. Export files writes the report with STIX 2.1, MISP, CSV and a DNS blocklist.",
   "Disclosure": "Who to tell about each domain: the registrar's and host's abuse desks, the impersonated outlet, and Google Safe Browsing. FACADE prepares each message; you send it and mark it sent. Reported domains are checked hourly, without visiting them, and the time to takedown is recorded.",
 };
@@ -860,11 +1027,13 @@ $("#sc-run").onclick = async () => {
   const res = await api("/api/screen?" + new URLSearchParams({ names: $("#sc-in").value }));
   $("#sc-rows").replaceChildren(...res.map(r => el("tr", {},
     el("td", { class: "mono" }, r.domain), el("td", { class: "num" + (r.score >= 15 ? " hot" : "") }, r.score),
-    el("td", {}, r.evidence[0] ? `${r.evidence[0].imitates} (${r.evidence[0].real})` : ""),
+    el("td", {}, r.evidence[0] ? tgt(r.evidence[0]) : ""),
     el("td", { class: "dim" }, r.evidence.map(e => `${e.points}: ${e.why}`).join(" · ")))));
 };
 
-refreshStatus(); refreshShares().then(refreshCandidates); refreshCampaigns();
+refreshStatus(); refreshShares().then(refreshCandidates); refreshCampaigns(); refreshReview(); refreshSummary();
+setInterval(refreshReview, 10000);
+setInterval(refreshSummary, 15000);
 setInterval(refreshShares, 5000);
 setInterval(refreshStatus, 2000);
 setInterval(refreshCandidates, 4000);

@@ -1,7 +1,11 @@
-.PHONY: setup test backtest app desktop launcher
+.PHONY: setup test backtest app demo desktop launcher
 
 app:
 	uv run python -m facade app
+
+# The dashboard on a made-up campaign, to see every screen before a real hit.
+demo:
+	uv run python -m facade demo
 
 setup:
 	uv sync

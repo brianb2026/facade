@@ -1,0 +1,28 @@
+# Places for the made-up outlet detector: lowercase, no spaces or hyphens ("newyork", not "new york").
+# US states and short forms
+alabama alaska arizona arkansas california colorado connecticut delaware florida georgia hawaii idaho illinois
+indiana iowa kansas kentucky louisiana maine maryland massachusetts michigan minnesota mississippi missouri
+montana nebraska nevada newhampshire newjersey newmexico newyork northcarolina northdakota ohio oklahoma oregon
+pennsylvania rhodeisland southcarolina southdakota tennessee texas utah vermont virginia washington westvirginia
+wisconsin wyoming dc nyc la sf socal norcal midwest
+# US cities
+chicago houston phoenix philadelphia philly sanantonio sandiego dallas austin jacksonville sanjose fortworth
+columbus charlotte indianapolis seattle denver boston elpaso nashville detroit portland memphis louisville
+baltimore milwaukee albuquerque tucson fresno sacramento atlanta kansascity miami raleigh omaha minneapolis
+tulsa cleveland tampa neworleans honolulu pittsburgh cincinnati stlouis orlando buffalo richmond lasvegas
+losangeles sanfrancisco brooklyn manhattan bronx queens newark savannah charleston birmingham anchorage
+saltlakecity boise spokane tacoma oakland longbeach annarbor madison desmoines lexington knoxville
+# countries and regions
+usa us america american uk britain british england english scotland wales ireland irish europe european eu
+germany german deutschland france french paris berlin italy italian spain spanish portugal poland polish
+ukraine ukrainian russia russian moldova romania hungary austria swiss switzerland belgium netherlands dutch
+sweden norway denmark finland baltic baltics estonia latvia lithuania czech slovakia serbia croatia bulgaria
+greece greek turkey israel gaza palestine iran iraq syria lebanon africa african nigeria kenya southafrica
+egypt asia asian china chinese japan korea india pakistan taiwan australia canada canadian mexico brazil
+argentina global world international atlantic pacific
+# world cities
+london manchester liverpool edinburgh glasgow dublin munich hamburg frankfurt cologne vienna zurich geneva
+brussels amsterdam rotterdam copenhagen stockholm oslo helsinki warsaw krakow prague budapest bucharest
+sofia athens rome milan naples madrid barcelona lisbon kyiv kiev kharkiv odesa lviv moscow minsk chisinau
+riga vilnius tallinn istanbul ankara telaviv jerusalem beirut dubai cairo lagos nairobi tokyo beijing
+shanghai seoul delhi mumbai sydney melbourne toronto montreal vancouver ottawa mexicocity

@@ -157,3 +157,35 @@ def test_server_starts_in_a_thread_on_a_free_port(tmp_path):
             assert json.loads(r.read())["collector"]["running"] is False
     finally:
         asyncio.run_coroutine_threadsafe(runner.cleanup(), loop).result(timeout=10)
+
+
+def test_run_switch_starts_triage_by_itself_and_new_endpoints(tmp_path, monkeypatch):
+    from facade import spread, telegram
+    from facade.triage import Triage
+    started = []
+
+    async def idle(self, *a, **k):
+        await asyncio.sleep(3600)
+
+    async def fake_triage(self, *a, **k):
+        started.append("triage")
+    monkeypatch.setattr(spread.Bluesky, "run", idle)
+    monkeypatch.setattr(telegram.Telegram, "run", idle)
+    monkeypatch.setattr(Triage, "run", fake_triage)
+    monkeypatch.setattr(facade_app, "AUTO_EVERY", 0.05)
+
+    async def check(c):
+        s = await (await c.post("/api/all/start", headers=POST)).json()
+        assert s["running_all"] and s["collector"]["running"] and s["telegram"]["running"]
+        await asyncio.sleep(0.3)
+        assert started == ["triage"]            # the untriaged candidate started triage without a click
+        s = await (await c.post("/api/all/stop", headers=POST)).json()
+        assert not s["running_all"] and not s["collector"]["running"]
+        r = await (await c.post("/api/telegram/channels", json={"channels": "@one_chan t.me/two_chan !!"}, headers=POST)).json()
+        assert r["channels"] == ["one_chan", "two_chan"]
+        assert (await (await c.get("/api/summary")).json())["candidates"] >= 0
+        assert await (await c.get("/api/review")).json() == []      # untriaged: nothing to review yet
+        assert (await c.post("/api/seeds", json={"text": "nothing here"}, headers=POST)).status == 400
+        assert (await c.post("/api/evidence/wayback", json={"domain": "unknown.example"}, headers=POST)).status == 404
+        assert (await c.get("/api/screenshot?domain=../etc/passwd")).status == 404
+    run(tmp_path, monkeypatch, check)

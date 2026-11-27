@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from . import campaigns, spread, store
 from .campaigns import CDN_ASNS, _parked_ip
+from .names import target
 
 # Verified against DISARMFoundation/DISARMframeworks generated_pages/techniques_index.md and MITRE ATT&CK.
 TACTICS = {
@@ -45,7 +46,8 @@ def gather(db, target: str) -> dict | None:
         edges, events, cid = [], [], None
     domains = [m["registrable"] for m in members]
     return {"target": cid or domains[0], "campaign": cid, "members": members, "edges": edges, "events": events,
-            "spread": spread.spread_report(db, domains)}
+            "spread": spread.spread_report(db, domains),
+            "preserved": {d: store.evidence_for(db, d) for d in domains}}
 
 
 def indicators(g: dict) -> list[dict]:
@@ -58,7 +60,7 @@ def indicators(g: dict) -> list[dict]:
             out.append({"type": kind, "value": value, "first_seen": first, "note": note})
     for m in g["members"]:
         d = m["details"] or {}
-        add("domain", m["registrable"], m["first_seen"], f"imitates {m['evidence'][0]['real']}")
+        add("domain", m["registrable"], m["first_seen"], f"imitates {m['evidence'][0]['real'] or m['evidence'][0]['imitates']}")
         asn = (d.get("asn") or "").split(" ")[0]
         for ip in d.get("ips") or []:
             try:
@@ -84,7 +86,7 @@ def _judgments(g: dict) -> list[str]:
     members = g["members"]
     confirmed = [m for m in members if m["verdict"] == "confirmed"]
     analyst = [m for m in members if (m["total"] or 0) >= 60]
-    outlets = sorted({f"{m['evidence'][0]['imitates']} ({m['evidence'][0]['real']})" for m in members})
+    outlets = sorted({target(m["evidence"][0]) for m in members})
     n = len(members)
     if confirmed and len(confirmed) == n:
         j1 = f"We assess with high confidence that the {n} domain{'s' if n > 1 else ''} in this report almost certainly impersonate {', '.join(outlets)}; an analyst confirmed each one."
@@ -164,12 +166,18 @@ def draft(g: dict) -> str:
           "|---|---|---|---|---|---|---:|---|"]
     for m in members:
         d = m["details"] or {}
-        L.append(f"| {defang(m['registrable'])} | {m['evidence'][0]['real']} | {m['first_seen'][:10]} | "
+        L.append(f"| {defang(m['registrable'])} | {m['evidence'][0]['real'] or m['evidence'][0]['imitates']} | {m['first_seen'][:10]} | "
                  f"{d.get('registered') or '?'} | {d.get('registrar') or '?'} | {m['stage'] or 'untriaged'} | "
                  f"{m['total'] if m['total'] is not None else m['score']} | {m['verdict'] or ''} |")
     for m in members:
         L += ["", f"**{defang(m['registrable'])}**: why it scored", ""]
         L += [f"- {e['points']:+d} {e['why']}" for e in (m["triage_evidence"] or m["evidence"][:1])]
+    kept = [(d, e) for d, es in g.get("preserved", {}).items() for e in es]
+    if kept:
+        L += ["", "### Preserved copies", "", "Taken while the sites were up, so the evidence outlives a takedown "
+              "(addresses are defanged: replace [.] with . to open them).", ""]
+        L += [f"- {defang(d)}: " + (f"Wayback Machine copy, {e['at']} UTC: {e['value']}" if e["kind"] == "wayback"
+                                    else f"screenshot {e['value']}, {e['at']} UTC (in FACADE's screens folder)") for d, e in kept]
     if g["edges"]:
         L += ["", "### Why the domains are linked", ""]
         for e in g["edges"][:25]:
@@ -182,7 +190,7 @@ def draft(g: dict) -> str:
                        for p in {p["registrable"]: p for p in reversed(sp["posts"])}.values()])
     L += ["", "### Timeline", ""] + [f"- {d}: {what}" for d, what in timeline]
     if sp["posts"]:
-        L += ["", "### Spread on Bluesky", "",
+        L += ["", "### Spread on Bluesky and Telegram", "",
               f"{len(sp['posts'])} posts by {len({p['account'] for p in sp['posts']})} accounts; "
               f"{len(sp['networks'])} coordinated network{'s' if len(sp['networks']) != 1 else ''}."]
         for e in sp["edges"][:10]:
@@ -195,7 +203,7 @@ def draft(g: dict) -> str:
     L += [f"| {i['type']} | {defang(i['value'])} | {(i['first_seen'] or '')[:10]} | {i['note']} |" for i in indicators(g)]
     L += ["", "## Gaps and limitations", "",
           "- Pages were read as HTML without running JavaScript, so content loaded by scripts was not seen.",
-          "- Only Bluesky was watched for spread; Telegram, Facebook, X and ads were not.",
+          "- Spread was watched on Bluesky and the Telegram channels the analyst listed; Facebook, X and ads were not.",
           "- Registration records are often redacted; historical DNS and hosting data were not available.",
           "- FACADE sees a domain only once it gets an HTTPS certificate; sites without one were not found.", "",
           "## Method", "",

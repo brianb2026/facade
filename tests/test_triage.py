@@ -137,7 +137,9 @@ def test_fetch_survives_a_data_icon_and_records_http_errors():
     async def go():
         app = web.Application()
         app.router.add_get("/", page)
-        app.router.add_get("/gone", lambda r: web.Response(status=404))
+        async def gone(req):
+            return web.Response(status=404)
+        app.router.add_get("/gone", gone)
         async with TestServer(app) as srv, aiohttp.ClientSession() as s:
             ok = await pages.fetch(s, str(srv.make_url("/")))
             gone = await pages.fetch(s, str(srv.make_url("/gone")))
@@ -145,3 +147,50 @@ def test_fetch_survives_a_data_icon_and_records_http_errors():
     ok, gone = asyncio.run(go())
     assert ok.error == "" and ok.title == "t" and ok.icon == ""
     assert gone.error == "" and gone.status == 404
+
+
+def test_redirect_to_the_outlet_means_owned_but_cloaking_does_not():
+    real = page(REAL, "https://www.lemonde.fr/")
+    stage, total, ev = triage.score(CAND, INFO, [], True, real, real, page(REAL), home="lemonde.fr")
+    assert (stage, total) == ("owned", 0) and "sent to lemonde.fr" in ev[-1]["why"]
+    t = triage.Triage.__new__(triage.Triage)
+    t.screen = __import__("facade.names", fromlist=["Screen"]).Screen()
+    clone = page(CLONE, "https://lemonde.ltd/")
+    assert t.home(CAND, real, real) == "lemonde.fr"
+    assert t.home(CAND, real, clone) == ""          # social visitors see the clone: cloaking, not ownership
+    assert t.home(CAND, page(REAL, "https://www.spiegel.de/"), page(REAL, "https://www.spiegel.de/")) == ""  # someone else's site
+
+
+def test_made_up_outlet_registered_long_ago_is_established():
+    cand = {**CAND, "registrable": "texastribune.org", "score": 15,
+            "evidence": [{"points": 15, "why": "made-up outlet name (texas + tribune)", "imitates": "a made-up news outlet",
+                          "kind": "invented", "real": ""}]}
+    stage, total, ev = triage.score(cand, {**INFO, "registered": "2009-06-01"}, [], True)
+    assert (stage, total) == ("established", 0) and ev[0]["why"] == "Name: made-up outlet name (texas + tribune)"
+    assert triage.score(cand, INFO, [], False)[0] == "waiting-for-proxy"  # a new one carries on
+
+
+def test_marketplace_redirect_and_for_sale_title_are_parked():
+    p = page("<html><head><title>Domain Details Page</title></head><body>" + "words " * 200 + "</body></html>")
+    p.chain = ["https://anews.eu/", "https://sedo.com/search/details/?domain=anews.eu"]
+    assert p.parked
+    assert page("<html><head><title>time.coffee - For Sale</title></head><body>x</body></html>").parked
+
+
+def test_slow_pages_are_read_to_the_end():
+    big = "<html><head><title>t</title></head><body>" + "<p>word</p>" * 20000 + "</body></html>"
+
+    async def slow(req):
+        resp = web.StreamResponse(headers={"Content-Type": "text/html"})
+        await resp.prepare(req)
+        for i in range(0, len(big), 4096):  # arrives in pieces, like a page through a proxy
+            await resp.write(big[i:i + 4096].encode())
+            await asyncio.sleep(0.001)
+        return resp
+
+    async def go():
+        app = web.Application()
+        app.router.add_get("/", slow)
+        async with TestServer(app) as srv, aiohttp.ClientSession() as s:
+            return await pages.fetch(s, str(srv.make_url("/")))
+    assert asyncio.run(go()).words.count("word") == 20000

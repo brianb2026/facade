@@ -20,6 +20,9 @@ MAX_RARITY = 3.0   # cap on the rarity factor (log of how rare a value is)
 RENEWAL_OVERLAP = 0.5  # share of the smaller domain's renewal days that must coincide to count at all
 MAX_RENEWALS = 1.5     # most that shared renewal days can add to a link
 MIN_MEMBERS = 2
+NO_PAGE = ("parked", "fetch-failed", "no-dns", "waiting-for-proxy", "owned")  # stages whose page isn't the owner's
+# Free CAs issue millions of certificates a day and big registrars hold millions of names: these alone are coincidence.
+WEAK = {"firstday", "registrar", "asn"}
 MAX_SHARE = 0.10   # a value on more than this share of domains (or 25, if more) says nothing about ownership
 # How much each kind of shared value says about a common owner, before rarity.
 KIND_WEIGHT = {
@@ -38,9 +41,10 @@ KIND_WEIGHT = {
 }
 # Shared hosting and CDNs: one address there serves thousands of unrelated sites.
 CDN_ASNS = {"AS13335", "AS16509", "AS14618", "AS15169", "AS396982", "AS54113", "AS20940", "AS16625", "AS8075",
-            "AS209242", "AS60068", "AS13238"}
+            "AS209242", "AS60068", "AS13238", "AS24429", "AS37963", "AS45102",  # Alibaba
+            "AS58182", "AS2635"}  # Wix, Automattic (WordPress.com): site builders host millions of unrelated sites
 # Parking and default DNS: thousands of unrelated domains sit on these, so sharing them says nothing.
-PARKING_ASNS = {"AS61969", "AS47846", "AS40034"}            # Team Internet (ParkingCrew), Sedo, Bodis
+PARKING_ASNS = {"AS61969", "AS47846", "AS40034", "AS133618"}  # Team Internet (ParkingCrew), Sedo, Bodis, Trellian (Above.com)
 PARKING_NETS = [ipaddress.ip_network(n) for n in (
     "3.33.130.190/32", "15.197.148.33/32",   # GoDaddy parking and forwarding
     "185.53.176.0/22",                       # Team Internet (ParkingCrew), so it holds even when the network lookup fails
@@ -48,7 +52,9 @@ PARKING_NETS = [ipaddress.ip_network(n) for n in (
 SHARED_NS = ("domaincontrol.com", "registrar-servers.com", "foundationdns.", "awsdns-", "azure-dns.",
              "googledomains.com", "dns-parking.com", "parkingcrew.net", "bodis.com", "sedoparking.com", "above.com",
              "wixdns.net", "squarespacedns.com", "name-services.com", "dnsowl.com", "afternic.com", "fabulous.com",
-             "dyna-ns.net", "worldnic.com", "rzone.de")  # the last three: Dynadot, Network Solutions and STRATO defaults
+             "dyna-ns.net", "worldnic.com", "rzone.de", "vercel-dns.com", "loopia.se", "spaceship.net", "abovedomains.com",
+             "atom.com", "namebrightdns.com", "ui-dns.", "dnspod.net", "dns-parking", "hostinger", "wedos.", "hugedomainsdns.com",
+             "ns-ncloud.com", "abovedomains.com", "sedo.com", "hichina.com", "timeweb.ru")  # registrar and host defaults
 WHY = {
     "cert": "on the same certificate (crt.sh {v})", "tracker": "same tracking ID {v}", "redirect": "both go through {v}", "ip": "same address {v}",
     "ns": "same name servers {v}", "template": "same page template", "icon": "same site icon",
@@ -76,12 +82,13 @@ def features(row: dict) -> set[tuple[str, str]]:
         out.add(("registrar", d["registrar"]))
         if d.get("registered"):
             out.add(("regday", f"{d['registrar']}, {d['registered']}"))
-    out.update(("tracker", t) for t in d.get("trackers") or [])
-    for key in ("icon", "template"):
-        if d.get(key) and row.get("stage") != "parked":  # a parking page's icon is shared by every domain it parks
-            out.add((key, d[key]))
-    hops = {_extract(u).top_domain_under_public_suffix for u in d.get("chain") or []} - {row["registrable"], ""}
-    out.update(("redirect", h) for h in hops)
+    # What a page shows only says something about its owner when the page is the owner's: not a parking or
+    # marketplace page, and not a CDN's error page (Cloudflare's 522 page shares one template everywhere).
+    if row.get("stage") not in NO_PAGE:
+        out.update(("tracker", t) for t in d.get("trackers") or [])
+        out.update((key, d[key]) for key in ("icon", "template") if d.get(key))
+        hops = {_extract(u).top_domain_under_public_suffix for u in d.get("chain") or []} - {row["registrable"], ""}
+        out.update(("redirect", h) for h in hops)
     if row.get("issuer") and row.get("first_seen"):
         out.add(("firstday", f"{row['issuer']}, {row['first_seen'][:10]}"))
     out.update(row.get("extra") or ())  # e.g. certificate history from crt.sh in the campaign backtest
@@ -130,7 +137,7 @@ def link_graph(rows: list[dict]) -> tuple[dict[tuple[str, str], dict], dict[str,
                 for s in days:
                     s["weight"] = round(s["weight"] * scale, 2)
         total = sum(s["weight"] for s in shared)
-        if total >= LINK:
+        if total >= LINK and any(s["kind"] not in WEAK for s in shared):
             edges[pair] = {"weight": round(total, 2), "shared": sorted(shared, key=lambda s: -s["weight"])}
     return edges, feats
 
@@ -221,7 +228,7 @@ def campaign_list(db) -> list[dict]:
             continue
         out.append({
             "id": cid, "created": created, "size": len(ms),
-            "imitates": sorted({m["evidence"][0]["real"] for m in ms}),
+            "imitates": sorted({m["evidence"][0]["real"] or m["evidence"][0]["imitates"] for m in ms}),
             "first_seen": min(m["first_seen"] for m in ms), "last_seen": max(m["last_seen"] for m in ms),
             "top_score": max((m["total"] if m["total"] is not None else m["score"]) for m in ms),
             "confirmed": sum(m["verdict"] == "confirmed" for m in ms),
@@ -266,7 +273,7 @@ def hunting_queries(members: list[dict], edges: list[dict]) -> list[dict]:
     for v in sorted(shared["redirect"]):
         urlscan(f"pages that go through {v}", f"domain:{v}")
     tlds = sorted({m["registrable"].split(".", 1)[1] for m in members if "." in m["registrable"]})
-    outlets = sorted({m["evidence"][0]["real"].split(".")[0] for m in members})
+    outlets = sorted({m["evidence"][0]["real"].split(".")[0] for m in members if m["evidence"][0]["real"]}) or ["made-up outlets"]
     out.append({"where": "FACADE", "what": "names to watch for",
                 "query": f"names of {', '.join(outlets)} on .{', .'.join(tlds)}", "url": ""})
     return out

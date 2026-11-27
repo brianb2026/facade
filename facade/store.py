@@ -21,7 +21,7 @@ CREATE INDEX IF NOT EXISTS candidates_by_time ON candidates(first_seen);
 CREATE TABLE IF NOT EXISTS positions (log TEXT PRIMARY KEY, next_index INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS triage (
     registrable TEXT PRIMARY KEY,
-    stage       TEXT NOT NULL,     -- no-dns, owned, waiting-for-proxy, fetch-failed, parked, compared, analyst
+    stage       TEXT NOT NULL,     -- no-dns, owned, established, waiting-for-proxy, fetch-failed, parked, compared, analyst
     total       INTEGER NOT NULL,
     evidence    TEXT NOT NULL,     -- JSON list of {points, why}
     details     TEXT NOT NULL,     -- JSON: addresses, name servers, network, registration, page
@@ -61,6 +61,10 @@ CREATE TABLE IF NOT EXISTS disclosures (
 );
 CREATE TABLE IF NOT EXISTS takedowns (
     registrable TEXT PRIMARY KEY, checked_at TEXT NOT NULL, up INTEGER NOT NULL, down_at TEXT, reason TEXT
+);
+CREATE TABLE IF NOT EXISTS evidence (        -- preserved evidence: a Wayback Machine copy, a screenshot file
+    registrable TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (registrable, kind, value)
 );
 CREATE TABLE IF NOT EXISTS campaign_edges (a TEXT NOT NULL, b TEXT NOT NULL, weight REAL NOT NULL,
                                            shared TEXT NOT NULL, PRIMARY KEY (a, b));
@@ -134,15 +138,54 @@ def candidates(db: sqlite3.Connection, min_score: int = 0, limit: int = 50, stag
     return out
 
 
+REVIEW_SKIP = ("owned", "established", "parked", "no-dns", "waiting-for-proxy", "fetch-failed")
+
+
+def review(db: sqlite3.Connection, limit: int = 100) -> list[dict]:
+    """The "needs your eyes" queue: candidates worth a person's look that nobody has decided on yet."""
+    sizes = dict(db.execute("SELECT campaign, count(*) FROM campaign_members GROUP BY campaign"))
+    out = []
+    for r in candidates(db, limit=1_000_000):
+        if r["verdict"] in ("confirmed", "false-positive") or not r["stage"] or r["stage"] in REVIEW_SKIP:
+            continue
+        kind, d = r["evidence"][0].get("kind"), r["details"] or {}
+        new = any("Registered" in e["why"] and "days before" in e["why"] for e in r["triage_evidence"] or [])
+        reason = ("reached the analyst stage" if r["stage"] == "analyst"
+                  else f"in campaign {r['campaign']} with {sizes[r['campaign']]} domains" if sizes.get(r["campaign"], 0) >= 3
+                  else "a made-up outlet name on a newly registered domain" if kind == "invented" and new
+                  else "from a seed or pivot, and its page loads" if kind in ("seed", "pivot")
+                  else "newly registered and scores 40 or more" if new and r["total"] >= 40 and d.get("title") is not None
+                  else "")
+        if reason:
+            out.append({**r, "review_reason": reason})
+    return sorted(out, key=lambda r: -r["total"])[:limit]
+
+
+def summary(db: sqlite3.Connection, hours: int = 24) -> dict:
+    """What happened in the last day, for the Live tab."""
+    since = f"-{hours} hours"
+    one = lambda q: db.execute(q, (since,)).fetchone()[0]  # noqa: E731
+    return {
+        "hours": hours,
+        "candidates": one("SELECT count(*) FROM candidates WHERE first_seen >= strftime('%Y-%m-%dT%H:%M:%S', 'now', ?)"),
+        "triaged": one("SELECT count(*) FROM triage WHERE checked >= datetime('now', ?)"),
+        "analyst": one("SELECT count(*) FROM triage WHERE stage = 'analyst' AND checked >= datetime('now', ?)"),
+        "campaigns": one("SELECT count(*) FROM campaigns WHERE created >= strftime('%Y-%m-%dT%H:%M:%S', 'now', ?)"),
+        "shares": one("SELECT count(*) FROM posts WHERE seen_at >= strftime('%Y-%m-%dT%H:%M:%S', 'now', ?)"),
+        "takedowns": one("SELECT count(*) FROM takedowns WHERE down_at >= datetime('now', ?)"),
+        "to_review": len(review(db)),
+    }
+
+
 def pending(db: sqlite3.Connection, limit: int, fetching: bool = False) -> list[dict]:
-    """Candidates never triaged, then ones in a retry stage last checked over 6 hours ago.
+    """Candidates never triaged (highest name score first), then ones in a retry stage checked over 6 hours ago.
     Once pages can be fetched, everything waiting for a proxy is due at once."""
     rows = db.execute(f"""
         SELECT c.* FROM candidates c LEFT JOIN triage t USING (registrable)
         WHERE t.registrable IS NULL
            OR (t.stage = 'waiting-for-proxy' AND ?)
            OR (t.stage IN ({",".join("?" * len(RETRY))}) AND t.checked < datetime('now', ?))
-        ORDER BY t.registrable IS NOT NULL, c.first_seen LIMIT ?""", (fetching, *RETRY, RETRY_AFTER, limit))
+        ORDER BY t.registrable IS NOT NULL, c.score DESC, c.first_seen LIMIT ?""", (fetching, *RETRY, RETRY_AFTER, limit))
     return [{**dict(r), "evidence": json.loads(r["evidence"])} for r in rows]
 
 
@@ -187,6 +230,16 @@ def precision(db) -> dict:
     yes, no = labeled.get("confirmed", 0), labeled.get("false-positive", 0)
     return {"stages": stages, "confirmed": yes, "false_positive": no,
             "precision": yes / (yes + no) if yes + no else None}
+
+
+def add_evidence(db, registrable: str, kind: str, value: str) -> None:
+    db.execute("INSERT OR REPLACE INTO evidence (registrable, kind, value) VALUES (?, ?, ?)", (registrable, kind, value))
+    db.commit()
+
+
+def evidence_for(db, registrable: str) -> list[dict]:
+    return [dict(r) for r in db.execute("SELECT kind, value, at FROM evidence WHERE registrable = ? ORDER BY at DESC",
+                                        (registrable,))]
 
 
 def add_post(db, platform, post_id, account, url, registrable, text, created_at, seen_at) -> bool:

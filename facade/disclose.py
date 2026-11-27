@@ -10,7 +10,7 @@ import csv
 from datetime import datetime
 from urllib.parse import quote
 
-from . import enrich
+from . import enrich, names
 from .names import DATA
 from .report import defang
 
@@ -57,7 +57,9 @@ async def contacts(session, member: dict) -> dict[str, str]:
         except Exception:
             pass
     real = ev["real"]
-    if real.endswith(".gov"):
+    if not real:  # a made-up outlet or a seed: no real outlet to warn
+        pass
+    elif real.endswith(".gov"):
         with open(DATA / "dotgov-federal.csv", newline="", encoding="utf-8") as f:
             out.update({"outlet": r["Security contact email"] for r in csv.DictReader(f)
                         if r["Domain name"].lower() == real and r["Security contact email"].strip() not in ("", "(blank)")})
@@ -79,7 +81,7 @@ def message(target: str, member: dict) -> str:
     dom, ev = defang(member["registrable"]), member["evidence"][0]
     lines = [e["why"] for e in (member["triage_evidence"] or member["evidence"][:1])]
     d = member["details"] or {}
-    facts = [f"- Domain: {dom}", f"- Imitates: {ev['imitates']} ({ev['real']})", f"- First certificate: {member['first_seen'][:10]}"]
+    facts = [f"- Domain: {dom}", f"- Imitates: {names.target(ev)}", f"- First certificate: {member['first_seen'][:10]}"]
     if d.get("ips"):
         facts.append(f"- Address: {', '.join(defang(i) for i in d['ips'][:3])}")
     if d.get("registered"):
@@ -92,9 +94,10 @@ def message(target: str, member: dict) -> str:
                 "Indicators are defanged ([.] instead of .).\n\nRegards,\n[your name]")
     else:
         role = "registrar" if target == "registrar" else "hosting provider"
-        subject = f"Abuse report: {dom} impersonates {ev['imitates']}"
-        body = (f"Hello,\n\nAs the {role} for the domain below, please investigate it: it appears to impersonate the news "
-                f"or government site {ev['real']} to mislead readers.\n\n{chr(10).join(facts)}\n\nEvidence:\n{evidence}\n\n"
+        subject = f"Abuse report: {dom} " + (f"impersonates {ev['imitates']}" if ev["real"] else "is a fake news outlet")
+        what = (f"impersonate the news or government site {ev['real']}" if ev["real"]
+                else "be a fake news outlet, set up")
+        body = (f"Hello,\n\nAs the {role} for the domain below, please investigate it: it appears to {what} to mislead readers.\n\n{chr(10).join(facts)}\n\nEvidence:\n{evidence}\n\n"
                 "Indicators are defanged ([.] instead of .). Please let us know what action you take.\n\nRegards,\n[your name]")
     return f"Subject: {subject}\n\n{body}"
 
