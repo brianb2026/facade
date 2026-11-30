@@ -1,9 +1,11 @@
 import json
+
+import aiohttp
 import asyncio
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from facade import app as facade_app, disclose, pages, store
+from facade import app as facade_app, disclose, pages, spread, store
 from facade.collector import Collector
 
 CAND = {"registrable": "lemonde.ltd", "domain": "www.lemonde.ltd", "score": 30,
@@ -26,6 +28,10 @@ def run(tmp_path, monkeypatch, check):
     async def fake_contacts(session, member):
         return {"registrar": "abuse@registrar.example", "safebrowsing": "https://safebrowsing.example/"}
     monkeypatch.setattr(disclose, "contacts", fake_contacts)
+
+    async def no_search(session, db, domain):  # Bluesky search is network
+        return 0
+    monkeypatch.setattr(spread, "backfill", no_search)
 
     async def go():
         async with TestClient(TestServer(facade_app.make_app(db_path))) as client:
@@ -200,4 +206,20 @@ def test_run_switch_starts_triage_by_itself_and_new_endpoints(tmp_path, monkeypa
         assert (await c.post("/api/seeds", json={"text": "nothing here"}, headers=POST)).status == 400
         assert (await c.post("/api/evidence/wayback", json={"domain": "unknown.example"}, headers=POST)).status == 404
         assert (await c.get("/api/screenshot?domain=../etc/passwd")).status == 404
+    run(tmp_path, monkeypatch, check)
+
+
+def test_dashboard_serves_the_labeler_once_set_up(tmp_path, monkeypatch):
+    import socket
+    with socket.socket() as sock:  # a free port, so a real labeler on 8090 doesn't matter
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    monkeypatch.setattr(facade_app, "LABELER_PORT", port)
+    store.set_setting(store.connect(tmp_path / "t.db"), "labeler_did", "did:plc:testlabeler")
+
+    async def check(c):
+        lab = (await (await c.get("/api/status")).json())["labeler"]
+        assert (lab["did"], lab["serving"], lab["labeled"], lab["error"]) == ("did:plc:testlabeler", True, 0, None)
+        async with aiohttp.ClientSession() as s, s.get(f"http://127.0.0.1:{port}/") as r:
+            assert "did:plc:testlabeler" in await r.text()  # the public side answers on its own port
     run(tmp_path, monkeypatch, check)

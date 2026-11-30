@@ -204,8 +204,9 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
       <div class="pane-head"><h2>Confirmed fakes</h2><span class="dim mono" id="conf-count"></span>
         <span class="dim">On confirm, FACADE writes the report files and drafts an email to each contact. Click a domain to send them.</span>
         <label class="dim">Your name for the emails <input type="text" id="conf-name" class="proxy-input" style="width:160px" placeholder="signs each email"></label></div>
+      <div class="dim" id="lab-line" style="padding:4px 12px"></div>
       <div class="scroll">
-        <table><thead><tr><th>Domain</th><th>Imitates</th><th>Confirmed (UTC)</th><th>Stage</th><th>Score</th><th>Reports sent</th><th>Status</th></tr></thead><tbody id="conf-rows"></tbody></table>
+        <table><thead><tr><th>Domain</th><th>Imitates</th><th>Confirmed (UTC)</th><th>Stage</th><th>Score</th><th>Reports sent</th><th>Bluesky posts (labeled)</th><th>Status</th></tr></thead><tbody id="conf-rows"></tbody></table>
         <div class="empty" id="conf-empty">Nothing confirmed yet. Press c on a domain in Review, or pick "confirmed" in a candidate's details.</div>
       </div>
     </div>
@@ -938,8 +939,16 @@ document.addEventListener("keydown", async ev => {
 // ---- confirmed fakes
 $("#conf-name").value = store("reporter") || "";
 $("#conf-name").onchange = () => { store("reporter", $("#conf-name").value); if (rep.target) loadDisclosure(); };
+function labelerLine(l) {
+  if (!l) return "";
+  if (!l.did) return "Bluesky labeler: not set up. Run `facade labeler setup` (see the README) to put a warning on posts linking to these.";
+  if (l.error) return `Bluesky labeler: ${l.error}`;
+  return `Bluesky labeler: ${l.labeled} posts labeled · ${l.serving ? "serving here" : "served by `facade labeler serve`"} · public at ${l.endpoint}`;
+}
 async function refreshConfirmed() {
   const rows = await api("/api/confirmed");
+  $("#lab-line").textContent = labelerLine(status && status.labeler);
+  $("#lab-line").className = status && status.labeler && status.labeler.error ? "err" : "dim";
   $("#conf-n").textContent = rows.length ? `(${rows.length})` : "";
   $("#conf-count").textContent = `${rows.length} confirmed`;
   $("#conf-empty").hidden = rows.length > 0;
@@ -947,6 +956,7 @@ async function refreshConfirmed() {
     el("td", { class: "mono" }, r.registrable), el("td", {}, r.evidence[0].real || r.evidence[0].imitates),
     el("td", { class: "mono" }, r.confirmed_at), el("td", {}, r.stage ? el("span", { class: "stage " + r.stage }, r.stage) : ""),
     el("td", { class: "num" }, r.total ?? r.score), el("td", { class: "num" }, r.contacts ? `${r.sent} of ${r.contacts}` : ""),
+    el("td", { class: "num" }, `${r.posts} (${r.labeled})`),
     el("td", { class: r.down_at ? "ok" : "dim" }, r.down_at ? `taken down ${r.down_at}` : r.sent ? "reported, still up"
       : r.contacts ? "ready to send" : "preparing report…"))));
 }

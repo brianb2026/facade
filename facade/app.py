@@ -11,8 +11,8 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import (activity, backtest, campaigns, disclose, evidence, exports, hunt, pages, report, seeds, spread, store,
-               telegram)
+from . import (activity, backtest, campaigns, disclose, evidence, exports, hunt, labeler, pages, report, seeds, spread,
+               store, telegram)
 from .collector import Collector
 from .names import Screen
 from .triage import Triage
@@ -23,6 +23,7 @@ SCREENS = Path.cwd() / "screens"   # screenshots of suspect pages (git ignores i
 CHECK_EVERY = 3600                 # seconds between takedown checks of reported domains
 AUTO_EVERY = 30                    # seconds between looks for new candidates while the collector runs
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+LABELER_PORT = 8090                # where the Bluesky labeler listens once set up; a tunnel makes it public
 
 
 class LogBuffer(logging.Handler):
@@ -48,6 +49,7 @@ async def local_only(request, handler):
 
 class Dashboard:
     def __init__(self, db_path, log: LogBuffer):
+        self.db_path = db_path
         self.db = store.connect(db_path)
         self.screen = Screen()
         self.collector = Collector(self.db, self.screen)
@@ -59,6 +61,7 @@ class Dashboard:
         self.errors: dict[str, str] = {}
         self.last = (time.monotonic(), dict(self.collector.stats))
         self.rates = dict.fromkeys(self.collector.stats, 0)
+        self.labeler: web.AppRunner | None = None
 
     def running(self, name: str) -> bool:
         return name in self.tasks and not self.tasks[name].done()
@@ -74,8 +77,19 @@ class Dashboard:
         task.add_done_callback(finished)
         return task
 
+    async def backfill(self, domain: str) -> None:
+        """Older Bluesky posts linking to a confirmed domain, so its spread and labels cover more than this run."""
+        try:
+            async with Triage.session() as session:
+                n = await spread.backfill(session, self.db, domain)
+            if n:
+                activity.add("share", f"Bluesky search: {n} older posts linking to {domain}")
+        except Exception as e:  # the report doesn't depend on it
+            activity.add("error", f"Bluesky search for {domain}: {type(e).__name__}: {e}"[:200])
+
     async def prepare_report(self, domain: str) -> None:
-        """On confirm: the report files, and every contact with its drafted message, ready under Confirmed."""
+        """On confirm: older posts, the report files, and every contact with its drafted message, ready under Confirmed."""
+        await self.backfill(domain)
         out = exports.export_all(self.db, domain, REPORTS)
         async with Triage.session() as session:
             for m in report.gather(self.db, domain)["members"]:
@@ -125,6 +139,24 @@ class Dashboard:
                 last_count, last_start = count, time.monotonic()
                 self.start("triage")
 
+    async def start_labeler(self) -> None:
+        """Serves the Bluesky labeler alongside the dashboard, once `facade labeler setup` has run."""
+        if not store.get_setting(self.db, "labeler_did"):
+            return
+        runner = None
+        try:  # the dashboard runs either way
+            runner = web.AppRunner(labeler.make_app(self.db_path, labeler.key_path(self.db_path)), access_log=None)
+            await runner.setup()
+            await web.TCPSite(runner, "127.0.0.1", LABELER_PORT).start()
+        except Exception as e:
+            if runner:
+                await runner.cleanup()
+            self.errors["labeler"] = (f"port {LABELER_PORT} is in use (is `facade labeler serve` already running?)"
+                                      if isinstance(e, OSError) else f"{type(e).__name__}: {e}")
+            return
+        self.labeler = runner
+        activity.add("share", f"Bluesky labeler: serving labels on 127.0.0.1:{LABELER_PORT}")
+
     def set_proxy(self, url: str) -> None:
         store.set_setting(self.db, "proxy", url)
         self.triage.saved_proxy = url
@@ -154,6 +186,7 @@ class Dashboard:
             "telegram": {"running": self.running("telegram"), "error": self.errors.get("telegram"),
                          "state": self.telegram.state if self.running("telegram") else "stopped",
                          "stats": self.telegram.stats, "channels": self.telegram.channels()},
+            "labeler": {**labeler.status(self.db), "serving": self.labeler is not None, "error": self.errors.get("labeler")},
             "running_all": all(self.running(n) for n in self.WATCHERS),
             "precision": store.precision(self.db),
             "activity": activity.recent(150),
@@ -365,10 +398,13 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
         d.background("takedown-watch", watch_takedowns())
         d.background("auto-triage", d.auto_triage())
         d.background("confirmed catch-up", catch_up())
+        await d.start_labeler()
 
-    async def catch_up():  # domains confirmed before reports were prepared on confirm
+    async def catch_up():  # domains confirmed before reports were prepared on confirm; newer posts for the rest
         for r in store.confirmed(d.db):
-            if not r["contacts"]:
+            if r["contacts"]:
+                await d.backfill(r["registrable"])
+            else:
                 try:
                     await d.prepare_report(r["registrable"])
                 except Exception as e:
@@ -377,6 +413,8 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
     async def cleanup(_):
         for name in list(d.tasks):
             d.stop(name)
+        if d.labeler:
+            await d.labeler.cleanup()
 
     def candidate(domain: str) -> dict:
         rows = store.candidates(d.db, registrable=str(domain).lower(), limit=1)

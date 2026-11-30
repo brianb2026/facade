@@ -49,6 +49,7 @@ uv run python -m facade precision                                 # stage counts
 uv run python -m facade sweep report.txt                          # which indicators from a report FACADE has seen
 uv run python -m facade seed report.txt --source "DFRLab, 2026-11-20"   # add as seeds, triage, pivot, link
 uv run python -m facade demo                                      # the dashboard on a made-up campaign
+uv run python -m facade labeler check                             # is the Bluesky labeler live? (setup below)
 ```
 
 ### Proxy: Cloudflare WARP
@@ -172,6 +173,23 @@ The **Disclosure** pane finds, for each domain: the registrar's abuse contact (R
 Reports list preserved copies (Wayback Machine links and screenshots) under Evidence.
 
 The design's goal for this phase (one report published, abuse reports sent, takedowns timed) needs a real, confirmed campaign; the tools are ready for it.
+
+### Bluesky labeler: warnings where people read
+
+FACADE can run a [Bluesky labeler](https://docs.bsky.app/docs/advanced-guides/moderation): anyone who subscribes to it in the Bluesky app sees a **"Links to a fake news site"** warning on posts that link to a domain you confirmed. Only confirmed domains are labeled, so a person checked each one. Changing a verdict away from confirmed withdraws its labels within seconds (a negation label). Posts are labeled, not the accounts that shared them: sharing a fake doesn't mean the poster knew.
+
+```bash
+# once: use a separate Bluesky account for the labeler, and a public https address that reaches port 8090
+uv run python -m facade labeler setup --handle facade-labels.bsky.social --endpoint https://labels.example.com
+uv run python -m facade labeler check        # each step Bluesky needs, checked from outside; all "ok" means live
+uv run python -m facade labeler serve        # only without the app: the app serves the labeler on 8090 by itself
+```
+
+Labels cover older posts too. On confirm, and each time the app starts, FACADE searches Bluesky (`app.bsky.feed.searchPosts`, no login) for the newest 500 posts linking to each confirmed domain. Those go into the same posts table as the live feed, so spread reports gain them as well. The **Confirmed** tab shows the labeler's state and, for each domain, its Bluesky posts and how many carry the label.
+
+`setup` makes a signing key (`labeler-key.pem` next to the database, readable only by you, ignored by git), publishes the label's definition on the account, and adds the key and endpoint to the account's identity (DID document). You type the password and the emailed confirmation code into the terminal; nothing is stored. Once set up, the app (or `serve`) signs a label for each new matching post every 10 seconds and answers Bluesky's two read-only label endpoints, `queryLabels` and `subscribeLabels`, on 127.0.0.1. None of the dashboard is reachable through it.
+
+Bluesky must reach `serve` at the same https address every time, because it's written into the account's identity; changing it means running `setup` again. Use a [Cloudflare named tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) on a domain you own, or a small server. A quick tunnel's random address changes on every restart. Label encoding and signatures are checked against the atproto Python SDK (DAG-CBOR, low-S secp256k1).
 
 ## How the name screen scores
 

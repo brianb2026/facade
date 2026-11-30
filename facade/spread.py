@@ -24,6 +24,8 @@ from . import activity, store
 log = logging.getLogger("facade.spread")
 JETSTREAM = "wss://jetstream2.us-east.bsky.network/subscribe?wantedCollections=app.bsky.feed.post"
 PROFILE = "https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile"
+SEARCH = "https://api.bsky.app/xrpc/app.bsky.feed.searchPosts"  # public.api.bsky.app refuses search; this needs no login
+BACKFILL_PAGES = 5   # of 100 posts per host name: the newest 500 is plenty for a fake site
 SHORTENERS = {"bit.ly", "bitly.com", "t.co", "tinyurl.com", "ow.ly", "buff.ly", "dlvr.it", "is.gd", "rebrand.ly",
               "cutt.ly", "t.ly", "shorturl.at", "rb.gy", "tiny.cc", "lnkd.in", "trib.al", "ift.tt", "wp.me", "s.id",
               "bl.ink", "shorturl.com", "v.gd", "qr.ae"}
@@ -68,6 +70,35 @@ async def expand(session, url: str, cache: dict, hops: int = 4) -> str:
             break
     cache[url] = final
     return final
+
+
+async def backfill(session, db, domain: str) -> int:
+    """Older public posts linking to a domain, from Bluesky's search: the live feed only sees posts made while it runs.
+    Returns how many were new."""
+    new = 0
+    for host in (domain, f"www.{domain}"):
+        cursor = None
+        for _ in range(BACKFILL_PAGES):
+            params = {"q": "*", "domain": host, "limit": 100, "sort": "latest", **({"cursor": cursor} if cursor else {})}
+            async with session.get(SEARCH, params=params) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"Bluesky search answered HTTP {resp.status}")
+                data = await resp.json()
+            for p in data.get("posts") or []:
+                record, author = p.get("record") or {}, p.get("author") or {}
+                did, seen = author.get("did") or p["uri"].split("/")[2], p.get("indexedAt") or record.get("createdAt") or ""
+                url = next((u for u in links(record) if registrable(u) == domain), f"https://{host}/")
+                if store.add_post(db, "bluesky", p["uri"], did, url, domain, (record.get("text") or "")[:1000],
+                                  record.get("createdAt") or seen, seen):
+                    new += 1
+                    if store.account_handle(db, did) is None:  # search gives the basic profile; no follower counts
+                        store.add_account(db, "bluesky", did, author.get("handle", ""), author.get("displayName", ""),
+                                          author.get("createdAt"), None, None, None)
+            cursor = data.get("cursor")
+            if not cursor:
+                break
+    db.commit()
+    return new
 
 
 class Bluesky:
