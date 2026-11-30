@@ -75,7 +75,8 @@ def main(argv=None) -> int:
     sd.add_argument("--db", default="facade.db")
     lr = sub.add_parser("labeler", help="Bluesky labeler for posts linking to confirmed fakes: setup (once), check, serve")
     lr.add_argument("action", choices=["setup", "check", "serve"])
-    lr.add_argument("--handle", help="setup: the labeler's Bluesky account, e.g. facade-labels.bsky.social")
+    lr.add_argument("--handle", help="setup: the labeler's Bluesky account: its handle or its email")
+    lr.add_argument("--new-key", action="store_true", help="setup: replace the signing key (if the old one may have leaked)")
     lr.add_argument("--endpoint", help="setup: the public https:// address that reaches `serve`")
     lr.add_argument("--pds", default="https://bsky.social", help="setup: the account's server")
     lr.add_argument("--host", default="127.0.0.1", help="serve: address to listen on (put a tunnel or proxy in front)")
@@ -205,7 +206,7 @@ def main(argv=None) -> int:
             if not (a.handle and a.endpoint):
                 print("setup needs --handle and --endpoint")
                 return 1
-            did = asyncio.run(labeler.setup(store.connect(a.db), key, a.handle, a.endpoint, a.pds))
+            did = asyncio.run(labeler.setup(store.connect(a.db), key, a.handle, a.endpoint, a.pds, a.new_key))
             print(f"{a.handle} ({did}) is now a labeler. Run `facade labeler serve` where {a.endpoint} reaches it.")
         elif a.action == "check":
             results = asyncio.run(labeler.check(store.connect(a.db), key))

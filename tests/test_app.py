@@ -5,7 +5,9 @@ import asyncio
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from facade import app as facade_app, disclose, pages, spread, store
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from facade import app as facade_app, disclose, labeler, pages, spread, store
 from facade.collector import Collector
 
 CAND = {"registrable": "lemonde.ltd", "domain": "www.lemonde.ltd", "score": 30,
@@ -34,7 +36,7 @@ def run(tmp_path, monkeypatch, check):
     monkeypatch.setattr(spread, "backfill", no_search)
 
     async def go():
-        async with TestClient(TestServer(facade_app.make_app(db_path))) as client:
+        async with TestClient(TestServer(facade_app.make_app(db_path)), headers=POST) as client:  # as the page sends
             await check(client)
     asyncio.run(go())
 
@@ -142,7 +144,12 @@ def test_related_and_waiting_for_proxy_retry(tmp_path):
 
 def test_dashboard_refuses_cross_site_and_other_hosts(tmp_path, monkeypatch):
     async def check(c):
-        assert (await c.post("/api/collector/start", json={})).status == 403             # no X-Facade header
+        no_header = {"X-Facade": ""}  # what another website's page can send
+        assert (await c.post("/api/collector/start", json={}, headers=no_header)).status == 403
+        assert (await c.get("/api/disclosure?target=lemonde.ltd", headers=no_header)).status == 403  # GETs too
+        assert (await c.get("/api/backtest", headers=no_header)).status == 403
+        assert (await c.get("/", headers=no_header)).status == 200  # the page itself loads
+        assert (await c.get("/api/screenshot?domain=lemonde.ltd", headers=no_header)).status == 404  # <img> allowed
         assert (await c.get("/api/status", headers={"Host": "evil.example"})).status == 403  # DNS rebinding
         assert not (await (await c.get("/api/status")).json())["collector"]["running"]
     run(tmp_path, monkeypatch, check)
@@ -171,7 +178,8 @@ def test_server_starts_in_a_thread_on_a_free_port(tmp_path):
         assert url.startswith("http://127.0.0.1:")
         with urllib.request.urlopen(url, timeout=5) as r:
             assert b"FACADE" in r.read()
-        with urllib.request.urlopen(url + "api/status", timeout=5) as r:  # touches the database from the server thread
+        status = urllib.request.Request(url + "api/status", headers=POST)
+        with urllib.request.urlopen(status, timeout=5) as r:  # touches the database from the server thread
             assert json.loads(r.read())["collector"]["running"] is False
     finally:
         asyncio.run_coroutine_threadsafe(runner.cleanup(), loop).result(timeout=10)
@@ -215,11 +223,14 @@ def test_dashboard_serves_the_labeler_once_set_up(tmp_path, monkeypatch):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     monkeypatch.setattr(facade_app, "LABELER_PORT", port)
-    store.set_setting(store.connect(tmp_path / "t.db"), "labeler_did", "did:plc:testlabeler")
+    did = "did:plc:abcdefghijklmnopqrstuvwx"
+    monkeypatch.setattr(labeler, "KEYCHAIN", False)  # a key file in tmp_path, not your Keychain
+    labeler.save_key(did, labeler.key_path(tmp_path / "t.db"), ec.generate_private_key(ec.SECP256K1()))
+    store.set_setting(store.connect(tmp_path / "t.db"), "labeler_did", did)
 
     async def check(c):
         lab = (await (await c.get("/api/status")).json())["labeler"]
-        assert (lab["did"], lab["serving"], lab["labeled"], lab["error"]) == ("did:plc:testlabeler", True, 0, None)
+        assert (lab["did"], lab["serving"], lab["labeled"], lab["error"]) == (did, True, 0, None)
         async with aiohttp.ClientSession() as s, s.get(f"http://127.0.0.1:{port}/") as r:
-            assert "did:plc:testlabeler" in await r.text()  # the public side answers on its own port
+            assert did in await r.text()  # the public side answers on its own port
     run(tmp_path, monkeypatch, check)

@@ -38,11 +38,13 @@ class LogBuffer(logging.Handler):
 
 @web.middleware
 async def local_only(request, handler):
-    # The dashboard controls this machine's collector: refuse other host names (DNS rebinding) and
-    # cross-site form posts (a browser can't add the custom header without a CORS preflight we never allow).
+    # The dashboard controls this machine's collector: refuse other host names (DNS rebinding) and requests from
+    # other websites (a browser can't add the custom header without a CORS preflight we never allow). GETs too:
+    # some start lookups or heavy work. Screenshots are the exception, since <img> can't send headers.
     if request.host.rsplit(":", 1)[0] not in LOCAL_HOSTS:
         raise web.HTTPForbidden(text="FACADE's dashboard only answers on localhost")
-    if request.method == "POST" and request.headers.get("X-Facade") != "1":
+    if request.path.startswith("/api/") and request.path != "/api/screenshot" \
+            and request.headers.get("X-Facade") != "1":
         raise web.HTTPForbidden(text="missing X-Facade header")
     return await handler(request)
 
@@ -466,8 +468,11 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
         d.triage.refresh_proxy()
         SCREENS.mkdir(exist_ok=True)
         out = SCREENS / f"{c['registrable']}.png"
+        url = (c["details"] or {}).get("final_url") or ""
+        if not url.startswith(("https://", "http://")):  # the address a suspect site redirected to: web pages only
+            url = f"https://{c['registrable']}/"
         try:
-            await evidence.screenshot((c["details"] or {}).get("final_url") or f"https://{c['registrable']}/", out, d.triage.proxy)
+            await evidence.screenshot(url, out, d.triage.proxy)
         except RuntimeError as e:
             raise web.HTTPConflict(text=str(e))
         store.add_evidence(d.db, c["registrable"], "screenshot", out.name)

@@ -5,6 +5,7 @@ are labeled, so a person checked every one, and changing a verdict away from con
 
 - `facade labeler setup` (once): makes a signing key, declares the account as a labeler, and adds the key and this
   server's public address to the account's identity. You type the password and the emailed code yourself.
+  On a Mac the key lives in your login Keychain, never in a file; `setup --new-key` replaces it.
 - `facade labeler check`: each thing Bluesky needs, checked from outside the way Bluesky sees it.
 - `facade labeler serve`: signs labels as matching posts arrive, and serves them where Bluesky reads them
   (com.atproto.label.queryLabels and subscribeLabels). Nothing else of FACADE is reachable through it.
@@ -17,6 +18,9 @@ import getpass
 import json
 import logging
 import os
+import re
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -35,7 +39,13 @@ ORDER = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141  # of
 PLC = "https://plc.directory"            # where did:plc identities live
 APPVIEW = "https://public.api.bsky.app"  # what the Bluesky app reads
 SYNC_EVERY = 10  # seconds between looks for newly confirmed domains and new posts linking to them
+MAX_STREAMS = 50  # open subscribeLabels connections; Bluesky needs one, so more is someone hammering the server
+MAX_SEQ = 2**63 - 1  # SQLite's largest integer
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+KEYCHAIN = sys.platform == "darwin"  # elsewhere (a Linux server) the key is a file only you can read
+KEYCHAIN_FILE = ""                   # "" is your login keychain; tests use a throwaway one
+SERVICE = "facade-labeler-key"
+DID = re.compile(r"did:plc:[a-z2-7]{24}")
 POLICIES = {"labelValues": [VAL], "labelValueDefinitions": [{
     "identifier": VAL, "severity": "alert", "blurs": "none", "defaultSetting": "warn", "adultOnly": False,
     "locales": [{"lang": "en", "name": "Links to a fake news site",
@@ -70,17 +80,56 @@ def cbor(v) -> bytes:
 
 
 def key_path(db_path) -> Path:
-    return Path(db_path).with_name("labeler-key.pem")  # next to the database; git ignores it
+    return Path(db_path).with_name("labeler-key.pem")  # off a Mac only; git ignores it
 
 
-def load_key(path: Path) -> ec.EllipticCurvePrivateKey:
-    """The labeler's signing key, made on first use. Whoever has this file can sign labels as your labeler."""
+def key_home(path: Path) -> str:
+    return "your macOS Keychain" if KEYCHAIN else str(path)
+
+
+def _security(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["security", *args], input=stdin, capture_output=True, text=True, timeout=30)
+
+
+def read_key(did: str, path: Path) -> ec.EllipticCurvePrivateKey | None:
+    """The labeler's signing key for this account, or None. Whoever has it can sign labels as your labeler."""
+    if not DID.fullmatch(did):
+        return None
+    if KEYCHAIN:
+        r = _security("find-generic-password", "-s", SERVICE, "-a", did, "-w", *filter(None, [KEYCHAIN_FILE]))
+        if r.returncode == 0:
+            return ec.derive_private_key(int(r.stdout.strip(), 16), ec.SECP256K1())
+        if not path.exists():
+            return None
+        key = serialization.load_pem_private_key(path.read_bytes(), None)  # from before the Keychain: move it there
+        save_key(did, path, key)
+        path.unlink()
+        return key
     if not path.exists():
-        pem = ec.generate_private_key(ec.SECP256K1()).private_bytes(
-            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
-        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:  # only you can read it
-            f.write(pem)
+        return None
+    if path.stat().st_mode & 0o077:  # copied or restored with looser permissions: only you may read it
+        path.chmod(0o600)
     return serialization.load_pem_private_key(path.read_bytes(), None)
+
+
+def save_key(did: str, path: Path, key: ec.EllipticCurvePrivateKey) -> None:
+    if not DID.fullmatch(did):
+        raise ValueError(f"not a did:plc: {did!r}")
+    if KEYCHAIN:
+        secret = format(key.private_numbers().private_value, "064x")
+        where = f' "{KEYCHAIN_FILE}"' if KEYCHAIN_FILE else ""
+        # the secret goes in on stdin: as an argument, any program on this Mac could read it from the process list
+        _security("-i", stdin=f"add-generic-password -U -s {SERVICE} -a {did} -w {secret}{where}\n")
+        back = read_key(did, Path("/nonexistent"))
+        if not back or back.private_numbers() != key.private_numbers():
+            raise RuntimeError("couldn't save the signing key in the Keychain (is it locked?)")
+        return
+    tmp = path.with_suffix(".tmp")
+    tmp.unlink(missing_ok=True)
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:  # only you can read it
+        f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                  serialization.NoEncryption()))
+    os.replace(tmp, path)
 
 
 def did_key(key: ec.EllipticCurvePrivateKey) -> str:
@@ -138,10 +187,14 @@ def sync(db, key, did: str) -> tuple[int, int]:
 def make_app(db_path, key_path: Path) -> web.Application:
     """The public side: read-only label endpoints, plus a loop that keeps the labels in step with your verdicts."""
     db = store.connect(db_path)
-    key, did = load_key(key_path), store.get_setting(db, "labeler_did")
+    did = store.get_setting(db, "labeler_did")
     if not did:
         raise RuntimeError("no labeler account yet: run `facade labeler setup` first")
+    key = read_key(did, key_path)
+    if not key:
+        raise RuntimeError(f"no signing key for {did} in {key_home(key_path)}: run `facade labeler setup --new-key`")
     app = web.Application()
+    streams = set()
 
     async def index(_):
         n = db.execute("SELECT count(*) FROM labels WHERE src = ?", (did,)).fetchone()[0]
@@ -153,6 +206,8 @@ def make_app(db_path, key_path: Path) -> web.Application:
             limit, after = min(max(int(req.query.get("limit", 50)), 1), 250), int(req.query.get("cursor", 0))
         except ValueError:
             raise web.HTTPBadRequest(text="limit and cursor must be numbers")
+        if not 0 <= after <= MAX_SEQ:
+            raise web.HTTPBadRequest(text="cursor out of range")
         if not patterns:
             raise web.HTTPBadRequest(text="give at least one uriPatterns")
         if did not in req.query.getall("sources", [did]):
@@ -173,15 +228,18 @@ def make_app(db_path, key_path: Path) -> web.Application:
 
     async def subscribe(req):
         """Every label from the cursor on, then new ones as they're signed; one #labels frame per label."""
-        ws = web.WebSocketResponse(heartbeat=30)
+        if len(streams) >= MAX_STREAMS:
+            raise web.HTTPServiceUnavailable(text="too many open label streams")
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=4096)  # clients never need to send us anything big
         await ws.prepare(req)
         top = db.execute("SELECT coalesce(max(seq), 0) FROM labels").fetchone()[0]
         cursor = req.query.get("cursor", "")
-        last = int(cursor) if cursor.isdigit() else top  # no cursor: only labels from now on
+        last = int(cursor) if cursor.isascii() and cursor.isdigit() else top  # no cursor: only labels from now on
         if last > top:
             await ws.send_bytes(cbor({"op": -1}) + cbor({"error": "FutureCursor", "message": "cursor is ahead of the stream"}))
             await ws.close()
             return ws
+        streams.add(ws)
         try:
             while not ws.closed:
                 rows = db.execute("SELECT * FROM labels WHERE src = ? AND seq > ? ORDER BY seq LIMIT 500",
@@ -200,6 +258,8 @@ def make_app(db_path, key_path: Path) -> web.Application:
                         break
         except ConnectionResetError:
             pass
+        finally:
+            streams.discard(ws)
         return ws
 
     async def keep_synced(_app):
@@ -223,12 +283,15 @@ def make_app(db_path, key_path: Path) -> web.Application:
     return app
 
 
-async def setup(db, key_path: Path, handle: str, endpoint: str, pds: str = "https://bsky.social") -> str:
+async def setup(db, key_path: Path, handle: str, endpoint: str, pds: str = "https://bsky.social",
+                new_key: bool = False) -> str:
     """Makes the account a labeler: its declaration record, and the signing key and endpoint in its DID document."""
     u = urlsplit(endpoint)
     if u.scheme != "https" or not u.hostname or u.path not in ("", "/") or u.query:
         raise ValueError("the endpoint must be a public https:// address with no path, e.g. https://labels.example.com")
-    key = load_key(key_path)
+    p = urlsplit(pds)
+    if p.scheme != "https" and not (p.scheme == "http" and p.hostname in ("127.0.0.1", "localhost")):
+        raise ValueError("the account server must be https://: your password is sent to it")
     async with aiohttp.ClientSession() as s:
         async def xrpc(method: str, body: dict | None = None, token: str = "") -> dict:
             headers = {"Authorization": f"Bearer {token}"} if token else {}
@@ -240,7 +303,7 @@ async def setup(db, key_path: Path, handle: str, endpoint: str, pds: str = "http
                 return data
 
         login = {"identifier": handle, "password": getpass.getpass(
-            f"Bluesky password for {handle} (not stored; if an app password is refused, use the main one): ")}
+            f"Main Bluesky password for {handle} (app passwords can't change identity; not stored): ")}
         try:
             sess = await xrpc("com.atproto.server.createSession", login)
         except RuntimeError as e:
@@ -249,12 +312,13 @@ async def setup(db, key_path: Path, handle: str, endpoint: str, pds: str = "http
             sess = await xrpc("com.atproto.server.createSession",
                               {**login, "authFactorToken": input("Code from Bluesky's sign-in email: ").strip()})
         did, token = sess["did"], sess["accessJwt"]
-        if not did.startswith("did:plc:"):
+        if not DID.fullmatch(did):
             raise RuntimeError(f"{did}: only did:plc accounts (ordinary Bluesky accounts) can be set up here")
+        key = (None if new_key else read_key(did, key_path)) or ec.generate_private_key(ec.SECP256K1())
         await xrpc("com.atproto.repo.putRecord", {"repo": did, "collection": "app.bsky.labeler.service", "rkey": "self",
                                                   "record": {"$type": "app.bsky.labeler.service",
                                                              "policies": POLICIES, "createdAt": now()}}, token)
-        async with s.get(f"https://plc.directory/{did}/data") as r:
+        async with s.get(f"{PLC}/{did}/data") as r:
             r.raise_for_status()
             current = await r.json(content_type=None)
         await xrpc("com.atproto.identity.requestPlcOperationSignature", None, token)
@@ -265,6 +329,7 @@ async def setup(db, key_path: Path, handle: str, endpoint: str, pds: str = "http
             "services": {**current["services"], "atproto_labeler": {"type": "AtprotoLabeler",
                                                                     "endpoint": endpoint.rstrip("/")}}}, token)
         await xrpc("com.atproto.identity.submitPlcOperation", {"operation": op["operation"]}, token)
+    save_key(did, key_path, key)  # only now: if any step failed, the key Bluesky knows is still the stored one
     store.set_setting(db, "labeler_did", did)
     store.set_setting(db, "labeler_endpoint", endpoint.rstrip("/"))
     return did
@@ -275,6 +340,7 @@ async def check(db, key_path: Path) -> list[tuple[bool, str]]:
     did, endpoint = store.get_setting(db, "labeler_did"), store.get_setting(db, "labeler_endpoint")
     if not did:
         return [(False, "not set up: run `facade labeler setup`")]
+    key = read_key(did, key_path)
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as s:
         async def get(url: str, **kw) -> tuple[int, str]:
             try:
@@ -289,8 +355,9 @@ async def check(db, key_path: Path) -> list[tuple[bool, str]]:
         code, text = await get(f"{APPVIEW}/xrpc/app.bsky.labeler.getServices", params={"dids": did})
         views = json.loads(text).get("views") if code == 200 else []
     return [
-        ((doc.get("verificationMethods") or {}).get("atproto_label") == did_key(load_key(key_path)),
-         f"{did}'s identity has the signing key in {key_path.name} (if you replaced the key, run setup again)"),
+        (bool(key) and (doc.get("verificationMethods") or {}).get("atproto_label") == did_key(key),
+         f"{did}'s identity has the signing key in {key_home(key_path)}"
+         + ("" if key else " (no key there: run setup --new-key)")),
         (served.get("endpoint") == endpoint, f"its identity sends Bluesky to {endpoint}"
          + (f" (it says {served.get('endpoint')})" if served.get("endpoint") not in (None, endpoint) else "")),
         (page_code == 200 and did in page, f"{endpoint} reaches this labeler"

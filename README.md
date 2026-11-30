@@ -29,7 +29,7 @@ From it you can:
 - press **?** on any pane for a plain-language note on what it shows;
 - run the backtests, screen names by hand and read the log.
 
-Triage stops once every candidate is checked and starts again when new ones arrive (while the collector runs). `waiting-for-proxy` never finishes on its own: give it a proxy (below) and those candidates are checked on the next run. The app only answers on this machine (127.0.0.1) and refuses requests from other websites.
+Triage stops once every candidate is checked and starts again when new ones arrive (while the collector runs). `waiting-for-proxy` never finishes on its own: give it a proxy (below) and those candidates are checked on the next run. The app only answers on this machine (127.0.0.1) and refuses requests from other websites: every `/api/` call, reads included, needs a header only the dashboard's own page sends.
 
 ### Command line
 
@@ -54,7 +54,7 @@ uv run python -m facade labeler check                             # is the Blues
 
 ### Proxy: Cloudflare WARP
 
-Suspect pages are fetched only through a proxy, so the people running a fake site never see your own address. FACADE uses, in order: the proxy entered in the dashboard, `HTTPS_PROXY`, or [Cloudflare WARP](https://one.one.one.one/) in proxy mode, which it finds by itself on `127.0.0.1:40000`. WARP was chosen over Tor because sites behind Cloudflare let it through and it is one fast hop; Tor exits are often blocked and slow.
+Suspect pages are fetched only through a proxy, so the people running a fake site never see your own address. FACADE uses, in order: the proxy entered in the dashboard, `HTTPS_PROXY`, or [Cloudflare WARP](https://one.one.one.one/) in proxy mode, which it finds by itself on `127.0.0.1:40000`. WARP was chosen over Tor because sites behind Cloudflare let it through and it is one fast hop; Tor exits are often blocked and slow. A fake site controls its own DNS and redirects, so every suspect request and redirect must go to a public address: names that resolve to this machine, the local network or cloud metadata addresses are refused, and the screenshot browser sends even localhost through the proxy.
 
 One-time WARP setup (the installer asks for your Mac password; `registration new` asks you to accept Cloudflare's terms):
 
@@ -180,16 +180,20 @@ FACADE can run a [Bluesky labeler](https://docs.bsky.app/docs/advanced-guides/mo
 
 ```bash
 # once: use a separate Bluesky account for the labeler, and a public https address that reaches port 8090
-uv run python -m facade labeler setup --handle facade-labels.bsky.social --endpoint https://labels.example.com
+uv run python -m facade labeler setup --handle facade-labels.bsky.social --endpoint https://labels.example.com  # handle or email
 uv run python -m facade labeler check        # each step Bluesky needs, checked from outside; all "ok" means live
 uv run python -m facade labeler serve        # only without the app: the app serves the labeler on 8090 by itself
 ```
 
 Labels cover older posts too. On confirm, and each time the app starts, FACADE searches Bluesky (`app.bsky.feed.searchPosts`, no login) for the newest 500 posts linking to each confirmed domain. Those go into the same posts table as the live feed, so spread reports gain them as well. The **Confirmed** tab shows the labeler's state and, for each domain, its Bluesky posts and how many carry the label.
 
-`setup` makes a signing key (`labeler-key.pem` next to the database, readable only by you, ignored by git), publishes the label's definition on the account, and adds the key and endpoint to the account's identity (DID document). You type the password and the emailed confirmation code into the terminal; nothing is stored. Once set up, the app (or `serve`) signs a label for each new matching post every 10 seconds and answers Bluesky's two read-only label endpoints, `queryLabels` and `subscribeLabels`, on 127.0.0.1. None of the dashboard is reachable through it.
+`setup` makes a signing key and keeps it in your macOS login Keychain: encrypted, unlocked only by your Mac login, and never a file that could be copied, backed up or committed. (Off a Mac, such as on a Linux server, it's `labeler-key.pem` next to the database, readable only by you and ignored by git. A key file from before is moved into the Keychain and deleted.) It publishes the label's definition on the account, and adds the key and endpoint to the account's identity (DID document). You type the password and the emailed confirmation code into the terminal; nothing is stored. Once set up, the app (or `serve`) signs a label for each new matching post every 10 seconds and answers Bluesky's two read-only label endpoints, `queryLabels` and `subscribeLabels`, on 127.0.0.1. None of the dashboard is reachable through it.
 
-Bluesky must reach `serve` at the same https address every time, because it's written into the account's identity; changing it means running `setup` again. Use a [Cloudflare named tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) on a domain you own, or a small server. A quick tunnel's random address changes on every restart. Label encoding and signatures are checked against the atproto Python SDK (DAG-CBOR, low-S secp256k1).
+Bluesky must reach `serve` at the same https address every time, because it's written into the account's identity; changing it means running `setup` again. Use a [Cloudflare named tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) on a domain you own, or a small server. A quick tunnel's random address changes on every restart. Expose only port 8090, never the dashboard's 8080. The public side only reads labels, refuses bad cursors and allows 50 open streams.
+
+**If the key may have leaked**, run `setup --new-key`. The new key is saved only once Bluesky has accepted it, so a failed run leaves the working key in place, and Bluesky stops accepting the old one. `setup` needs the account's main password, because Bluesky doesn't let app passwords change an identity.
+
+Label encoding and signatures are checked against the atproto Python SDK (DAG-CBOR, low-S secp256k1).
 
 ## How the name screen scores
 
