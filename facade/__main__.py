@@ -82,6 +82,11 @@ def main(argv=None) -> int:
     lr.add_argument("--host", default="127.0.0.1", help="serve: address to listen on (put a tunnel or proxy in front)")
     lr.add_argument("--port", type=int, default=8090)
     lr.add_argument("--db", default="facade.db")
+    ml = sub.add_parser("mail", help="send report emails from your Gmail: setup once, then Send all under Confirmed")
+    ml.add_argument("action", choices=["setup"])
+    ml.add_argument("--from", dest="sender", required=True, help="the Gmail address to send from")
+    ml.add_argument("--name", required=True, help="the name the emails come from and are signed with, e.g. Darwin")
+    ml.add_argument("--db", default="facade.db")
     a = p.parse_args(argv)
 
     if a.cmd == "screen":
@@ -221,6 +226,18 @@ def main(argv=None) -> int:
                 print(e)
                 return 1
             web.run_app(app, host=a.host, port=a.port, access_log=None)
+    elif a.cmd == "mail":
+        import getpass
+
+        from . import mail
+        print("Needs a Gmail app password (2-Step Verification on, then https://myaccount.google.com/apppasswords).")
+        password = getpass.getpass(f"App password for {a.sender} (kept in your Keychain, not shown): ")
+        try:
+            mail.setup(store.connect(a.db), a.sender, a.name, password)
+        except Exception as e:
+            print(f"Not saved: {type(e).__name__}: {e}"[:300])
+            return 1
+        print(f"Ready: Send all under Confirmed sends as {a.name} <{a.sender}>.")
     elif a.cmd == "precision":
         print(json.dumps(store.precision(store.connect(a.db)), indent=1))
     else:

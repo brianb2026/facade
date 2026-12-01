@@ -168,7 +168,15 @@ Tactics are listed only when their evidence is present, with IDs checked against
 
 **Export files** writes to `reports/<campaign or domain>/` (git ignores it, so live indicators stay private until disclosed): `report.md`, `stix.json` (STIX 2.1, validated in the tests with the official `stix2` library, stable IDs), `misp.json` (a MISP event), `indicators.csv` (defanged) and `blocklist.rpz` (a DNS response-policy zone). Every live domain, address and URL is defanged everywhere in the report and CSV; CDN and parking addresses are left out of the indicators so a blocklist can't hit innocent sites.
 
-The **Disclosure** pane finds, for each domain: the registrar's abuse contact (RDAP), the hosting provider's (RDAP for the address), the impersonated outlet's security contact (CISA's list for .gov, `security.txt` for news outlets), and a Google Safe Browsing report link. FACADE drafts each message (defanged, with the evidence, signed with the name you give under Confirmed) as soon as you confirm the domain, and **never sends anything itself**: **Send** opens the finished email in your mail app and marks it sent (or copy it and press Mark sent). While the app runs, every reported domain is checked hourly without visiting it: a registry hold or no longer resolving counts as down, and the hours from the first report to takedown are recorded and announced in the Live feed.
+The **Disclosure** pane finds, for each domain: the registrar's abuse contact (RDAP), the hosting provider's (RDAP for the address), the impersonated outlet's security contact (CISA's list for .gov, `security.txt` for news outlets), and a Google Safe Browsing report link. FACADE drafts each message (defanged, with the evidence, signed with the name you give under Confirmed) as soon as you confirm the domain, and sends nothing on its own: **Send** opens the finished email in your mail app and marks it sent (or copy it and press Mark sent).
+
+**Send all** (under Confirmed) sends every prepared, unsent email at once through your Gmail, from the name you choose, and signs each one with it. It first shows the full list of recipients and sends only after you confirm. Each email is marked sent; any Gmail refuses stay unsent, with the reason shown. Set it up once:
+
+```bash
+uv run python -m facade mail setup --from you@gmail.com --name Darwin
+```
+
+Gmail needs an app password for this: turn on 2-Step Verification, then make one at https://myaccount.google.com/apppasswords. You type it into the terminal. FACADE checks it with Gmail, then keeps it in your macOS Keychain, never in a file or the database. Only contacts that are plain email addresses of confirmed domains are ever sent to. While the app runs, every reported domain is checked hourly without visiting it: a registry hold or no longer resolving counts as down, and the hours from the first report to takedown are recorded and announced in the Live feed.
 
 Reports list preserved copies (Wayback Machine links and screenshots) under Evidence.
 

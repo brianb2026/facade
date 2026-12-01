@@ -19,8 +19,6 @@ import json
 import logging
 import os
 import re
-import subprocess
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -31,7 +29,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
-from . import store
+from . import keychain, store
 
 log = logging.getLogger("facade.labeler")
 VAL = "fake-outlet"
@@ -42,8 +40,7 @@ SYNC_EVERY = 10  # seconds between looks for newly confirmed domains and new pos
 MAX_STREAMS = 50  # open subscribeLabels connections; Bluesky needs one, so more is someone hammering the server
 MAX_SEQ = 2**63 - 1  # SQLite's largest integer
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-KEYCHAIN = sys.platform == "darwin"  # elsewhere (a Linux server) the key is a file only you can read
-KEYCHAIN_FILE = ""                   # "" is your login keychain; tests use a throwaway one
+KEYCHAIN = keychain.AVAILABLE  # elsewhere (a Linux server) the key is a file only you can read
 SERVICE = "facade-labeler-key"
 DID = re.compile(r"did:plc:[a-z2-7]{24}")
 POLICIES = {"labelValues": [VAL], "labelValueDefinitions": [{
@@ -87,18 +84,14 @@ def key_home(path: Path) -> str:
     return "your macOS Keychain" if KEYCHAIN else str(path)
 
 
-def _security(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(["security", *args], input=stdin, capture_output=True, text=True, timeout=30)
-
-
 def read_key(did: str, path: Path) -> ec.EllipticCurvePrivateKey | None:
     """The labeler's signing key for this account, or None. Whoever has it can sign labels as your labeler."""
     if not DID.fullmatch(did):
         return None
     if KEYCHAIN:
-        r = _security("find-generic-password", "-s", SERVICE, "-a", did, "-w", *filter(None, [KEYCHAIN_FILE]))
-        if r.returncode == 0:
-            return ec.derive_private_key(int(r.stdout.strip(), 16), ec.SECP256K1())
+        secret = keychain.get(SERVICE, did)
+        if secret:
+            return ec.derive_private_key(int(secret, 16), ec.SECP256K1())
         if not path.exists():
             return None
         key = serialization.load_pem_private_key(path.read_bytes(), None)  # from before the Keychain: move it there
@@ -116,13 +109,7 @@ def save_key(did: str, path: Path, key: ec.EllipticCurvePrivateKey) -> None:
     if not DID.fullmatch(did):
         raise ValueError(f"not a did:plc: {did!r}")
     if KEYCHAIN:
-        secret = format(key.private_numbers().private_value, "064x")
-        where = f' "{KEYCHAIN_FILE}"' if KEYCHAIN_FILE else ""
-        # the secret goes in on stdin: as an argument, any program on this Mac could read it from the process list
-        _security("-i", stdin=f"add-generic-password -U -s {SERVICE} -a {did} -w {secret}{where}\n")
-        back = read_key(did, Path("/nonexistent"))
-        if not back or back.private_numbers() != key.private_numbers():
-            raise RuntimeError("couldn't save the signing key in the Keychain (is it locked?)")
+        keychain.put(SERVICE, did, format(key.private_numbers().private_value, "064x"))
         return
     tmp = path.with_suffix(".tmp")
     tmp.unlink(missing_ok=True)

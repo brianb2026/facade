@@ -11,8 +11,8 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import (activity, backtest, campaigns, disclose, evidence, exports, hunt, labeler, pages, report, seeds, spread,
-               store, telegram)
+from . import (activity, backtest, campaigns, disclose, evidence, exports, hunt, labeler, mail, pages, report, seeds,
+               spread, store, telegram)
 from .collector import Collector
 from .names import Screen
 from .triage import Triage
@@ -189,6 +189,7 @@ class Dashboard:
                          "state": self.telegram.state if self.running("telegram") else "stopped",
                          "stats": self.telegram.stats, "channels": self.telegram.channels()},
             "labeler": {**labeler.status(self.db), "serving": self.labeler is not None, "error": self.errors.get("labeler")},
+            "mail": mail.account(self.db),
             "running_all": all(self.running(n) for n in self.WATCHERS),
             "precision": store.precision(self.db),
             "activity": activity.recent(150),
@@ -493,6 +494,21 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
             d.telegram.set_channels(str((await req.json()).get("channels", ""))[:5000])
         return web.json_response({"channels": d.telegram.channels()})
 
+    async def mail_outbox(_):
+        return web.json_response({"account": mail.account(d.db), "items": mail.outbox(d.db)})
+
+    async def mail_send(req):
+        items = (await req.json()).get("items") or []
+        chosen = [(str(i.get("domain", "")), str(i.get("target", ""))) for i in items if isinstance(i, dict)]
+        try:
+            out = await mail.send_all(d.db, chosen)
+        except Exception as e:  # not set up, or Gmail refused the login
+            raise web.HTTPConflict(text=f"{type(e).__name__}: {e}"[:300])
+        name = mail.account(d.db)["name"]
+        activity.add("triage", f"Send all: {len(out['sent'])} emails sent as {name}"
+                     + (f", {len(out['failed'])} failed" if out["failed"] else ""))
+        return web.json_response(out)
+
     async def confirmed(_):
         return web.json_response(store.confirmed(d.db))
 
@@ -532,6 +548,8 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
     app.router.add_get("/api/campaigns", campaign_list)
     app.router.add_get("/api/campaign", campaign)
     app.router.add_post("/api/cluster", cluster)
+    app.router.add_get("/api/mail/outbox", mail_outbox)
+    app.router.add_post("/api/mail/send", mail_send)  # before the generic /api/{name}/{action}
     app.router.add_post("/api/{name}/{action}", control)
     app.router.add_get("/api/candidates", candidates)
     app.router.add_post("/api/label", label)

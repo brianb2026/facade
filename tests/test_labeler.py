@@ -274,14 +274,13 @@ def test_new_key_replaces_the_old_one_only_once_bluesky_accepts_it(tmp_path, mon
     assert calls[4][1]["verificationMethods"]["atproto_label"] == labeler.did_key(new)
 
 
-def test_keychain_keeps_the_key_out_of_files_and_process_lists(tmp_path, monkeypatch):
-    """On a Mac the key goes to the Keychain through `security`, with the secret on stdin, never in arguments.
-    A key file from before is moved in and deleted."""
-    monkeypatch.setattr(labeler, "KEYCHAIN", True)
+def fake_security(monkeypatch) -> tuple[dict, list]:
+    """Stands in for /usr/bin/security: a dict for a vault, and every argument list it was called with."""
+    import subprocess
+    from facade import keychain
     vault, argvs = {}, []
 
-    def security(*args, stdin=None):  # stands in for /usr/bin/security
-        import subprocess
+    def security(*args, stdin=None):
         argvs.append(args)
         if args[0] == "-i":
             words = stdin.split()
@@ -289,10 +288,15 @@ def test_keychain_keeps_the_key_out_of_files_and_process_lists(tmp_path, monkeyp
             return subprocess.CompletedProcess(args, 0, "", "")
         found = vault.get((args[args.index("-s") + 1], args[args.index("-a") + 1]))
         return subprocess.CompletedProcess(args, 0 if found else 44, (found or "") + "\n", "")
-    monkeypatch.setattr(labeler, "_security", security)
+    monkeypatch.setattr(keychain, "_security", security)
+    return vault, argvs
 
+
+def test_keychain_keeps_the_key_out_of_files_and_process_lists(tmp_path, monkeypatch):
+    """On a Mac the key goes to the Keychain through `security`, with the secret on stdin, never in arguments.
+    A key file from before is moved in and deleted."""
+    vault, argvs = fake_security(monkeypatch)
     path = tmp_path / "labeler-key.pem"
-    monkeypatch.setattr(labeler, "KEYCHAIN", False)
     old = _key(tmp_path, DID)  # a key file from before the Keychain
     (tmp_path / "k.pem").rename(path)
     monkeypatch.setattr(labeler, "KEYCHAIN", True)
@@ -300,6 +304,6 @@ def test_keychain_keeps_the_key_out_of_files_and_process_lists(tmp_path, monkeyp
     assert moved.private_numbers() == old.private_numbers() and not path.exists()
     assert labeler.read_key(DID, path).private_numbers() == old.private_numbers()  # now from the Keychain
     secret = format(old.private_numbers().private_value, "064x")
-    assert vault[(labeler.SERVICE, DID)] == secret
-    assert not any(secret in " ".join(a) for a in argvs)  # never visible in `ps`
+    assert bytes.fromhex(vault[(labeler.SERVICE, DID)]).decode() == secret
+    assert not any(secret in " ".join(a) or secret.encode().hex() in " ".join(a) for a in argvs)  # never in `ps`
     assert labeler.key_home(path) == "your macOS Keychain"

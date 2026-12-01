@@ -234,3 +234,15 @@ def test_dashboard_serves_the_labeler_once_set_up(tmp_path, monkeypatch):
         async with aiohttp.ClientSession() as s, s.get(f"http://127.0.0.1:{port}/") as r:
             assert did in await r.text()  # the public side answers on its own port
     run(tmp_path, monkeypatch, check)
+
+
+def test_send_all_endpoints(tmp_path, monkeypatch):
+    async def check(c):
+        assert (await (await c.get("/api/status")).json())["mail"] == {"from": "", "name": "", "ready": False}
+        box = await (await c.get("/api/mail/outbox")).json()
+        assert box["account"]["ready"] is False and box["items"] == []
+        r = await c.post("/api/mail/send", json={"items": [{"domain": "lemonde.ltd", "target": "registrar"}]})
+        assert r.status == 409 and "mail setup" in await r.text()  # nothing goes out before setup
+        r = await c.post("/api/mail/send", json={"items": []}, headers={"X-Facade": ""})
+        assert r.status == 403  # and never from another website
+    run(tmp_path, monkeypatch, check)

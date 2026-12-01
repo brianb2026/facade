@@ -1,6 +1,7 @@
 """Disclosure: who to report each domain to, a prepared message for the analyst to send, and takedown timing.
 
-FACADE never sends anything itself. When you confirm a domain it finds contacts (registrar and host abuse desks from RDAP, the impersonated
+FACADE sends nothing on its own: Send all (facade.mail) sends through your Gmail only when you press it and confirm
+the list. When you confirm a domain it finds contacts (registrar and host abuse desks from RDAP, the impersonated
 outlet's security contact), drafts the message, records when you mark it sent, and checks hourly whether the
 domain is gone (a registry hold, or it no longer resolves) without visiting the site.
 """
