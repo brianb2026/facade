@@ -816,7 +816,8 @@ $("#rep-export").onclick = async () => {
 $("#rep-open").onclick = () => rep.target && api("/api/report/open", { target: rep.target }).catch(e => repMsg(e.message, "err"));
 
 // the drafted email, signed with your name, as a mailto: link your mail app opens ready to send
-const signed = msg => msg && msg.replace("[your name]", (store("reporter") || "").trim() || status?.mail?.name || "[your name]");
+// the server signs with the name from `facade mail setup`; without one, the name typed under Confirmed fills it in
+const signed = msg => msg && msg.replace("[your name]", (store("reporter") || "").trim() || "[your name]");
 const mailto = (to, msg) => { const [subject, ...body] = msg.replace(/^Subject: /, "").split("\n\n");
   return `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body.join("\n\n"))}`; };
 function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { return null; } }
@@ -967,7 +968,8 @@ function labelerLine(l) {
 async function refreshConfirmed() {
   const rows = await api("/api/confirmed");
   $("#lab-line").textContent = labelerLine(status && status.labeler);
-  if (!store("reporter") && status?.mail?.name) $("#conf-name").placeholder = status.mail.name;
+  if (status?.mail?.name) Object.assign($("#conf-name"), { value: status.mail.name, disabled: true,
+    title: "Every email is signed with this. Change it with: facade mail setup --name" });
   $("#lab-line").className = status && status.labeler && status.labeler.error ? "err" : "dim";
   $("#conf-n").textContent = rows.length ? `(${rows.length})` : "";
   $("#conf-count").textContent = `${rows.length} confirmed`;

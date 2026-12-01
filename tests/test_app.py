@@ -45,6 +45,7 @@ def test_dashboard_api(tmp_path, monkeypatch):
     async def check(c):
         r = await c.get("/")
         assert r.status == 200 and "FACADE" in await r.text()
+        assert r.headers["Cache-Control"] == "no-cache"  # an updated page is never hidden behind a cached one
         [row] = await (await c.get("/api/candidates")).json()
         assert row["registrable"] == "lemonde.ltd" and row["stage"] is None
 
@@ -245,4 +246,9 @@ def test_send_all_endpoints(tmp_path, monkeypatch):
         assert r.status == 409 and "mail setup" in await r.text()  # nothing goes out before setup
         r = await c.post("/api/mail/send", json={"items": []}, headers={"X-Facade": ""})
         assert r.status == 403  # and never from another website
+        [d] = await (await c.get("/api/disclosure?target=lemonde.ltd")).json()
+        assert all(m.endswith("Regards,\n[your name]") for m in d["messages"].values())  # no name yet
+        store.set_setting(store.connect(tmp_path / "t.db"), "mail_name", "Darwin")
+        [d] = await (await c.get("/api/disclosure?target=lemonde.ltd")).json()
+        assert d["messages"] and all(m.endswith("Regards,\nDarwin") for m in d["messages"].values())
     run(tmp_path, monkeypatch, check)

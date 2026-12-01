@@ -29,7 +29,18 @@ def account(db) -> dict:
 def _login(sender: str, password: str) -> smtplib.SMTP_SSL:
     s = smtplib.SMTP_SSL(*SMTP, context=ssl.create_default_context(), timeout=30)
     try:
-        s.login(sender, password)
+        s.ehlo()
+        s.user, s.password = sender, password
+        # One try: smtplib's login() retries a refused login with another method, Gmail hangs up on the retry,
+        # and the real answer (535: password not accepted) is lost behind "Connection unexpectedly closed".
+        s.auth("PLAIN", s.auth_plain)
+    except smtplib.SMTPAuthenticationError as e:
+        s.close()
+        hint = ("Gmail wants an app password here, not the account's normal password" if e.smtp_code == 534 else
+                f"Gmail didn't accept that app password for {sender}. Check that 2-Step Verification is on for this "
+                "account, that the app password was made while signed in to this same account, and that you pasted "
+                "all 16 letters")
+        raise RuntimeError(f"{hint} (Gmail said {e.smtp_code})") from e
     except Exception:
         s.close()
         raise
@@ -55,13 +66,13 @@ def outbox(db) -> list[dict]:
     rows = db.execute("SELECT d.registrable, d.target, d.contact FROM disclosures d JOIN verdicts v USING (registrable) "
                       "WHERE v.verdict = 'confirmed' AND d.status = 'prepared' AND d.target != 'safebrowsing' "
                       "ORDER BY d.registrable, d.target").fetchall()
-    members, out = {}, []
+    members, out, name = {}, [], store.get_setting(db, "mail_name")
     for domain, target, contact in rows:
         if not EMAIL.fullmatch(contact):  # contacts come from RDAP and security.txt: only plain addresses
             continue
         if domain not in members:
             members[domain] = store.candidates(db, registrable=domain, limit=1)[0]
-        subject, body = disclose.message(target, members[domain]).removeprefix("Subject: ").split("\n\n", 1)
+        subject, body = disclose.message(target, members[domain], name).removeprefix("Subject: ").split("\n\n", 1)
         out.append({"domain": domain, "target": target, "to": contact, "subject": subject, "body": body})
     return out
 

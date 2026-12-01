@@ -78,6 +78,7 @@ def test_setup_checks_the_password_with_gmail_and_keeps_it_out_of_the_database(t
     mail.setup(db, SENDER, "Darwin", "abcd efgh ijkl mnop")  # as Google shows it
     assert mail.account(db) == {"from": SENDER, "name": "Darwin", "ready": True}
     assert keychain.get(mail.SERVICE, SENDER) == "abcdefghijklmnop"
+    assert all(i["body"].endswith("Regards,\nDarwin") for i in mail.outbox(db))  # signed by the server, not the page
     assert "abcdefghijklmnop" not in "\n".join(db.iterdump())
     with pytest.raises(ValueError):
         mail.setup(db, "not an address", "Darwin", "abcdefghijklmnop")
@@ -100,3 +101,35 @@ def test_send_all_sends_what_you_confirmed_from_darwin_and_marks_it_sent(tmp_pat
     rows = {r["target"]: r["status"] for r in disclose.status(db, "lemonde.ltd")["contacts"]}
     assert rows == {"host": "prepared", "outlet": "prepared", "registrar": "sent", "safebrowsing": "prepared"}
     assert asyncio.run(mail.send_all(db, chosen))["sent"] == []  # sent ones aren't sent twice
+
+
+def test_a_refused_password_says_why_instead_of_connection_closed(monkeypatch):
+    """Gmail answers a bad password with 535, then hangs up on any retry: the login tries once and explains."""
+    tries = []
+
+    class FakeSMTP:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def ehlo(self):
+            return 250, b"ok"
+
+        def auth_plain(self, challenge=None):
+            return "\0".join(["", self.user, self.password])
+
+        def auth(self, mechanism, authobject):
+            tries.append(mechanism)
+            if len(tries) > 1:
+                raise mail.smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
+            raise mail.smtplib.SMTPAuthenticationError(self.code, b"5.7.8 Username and Password not accepted")
+
+        def close(self):
+            pass
+    monkeypatch.setattr(mail.smtplib, "SMTP_SSL", FakeSMTP)
+    FakeSMTP.code = 535
+    with pytest.raises(RuntimeError, match="didn't accept that app password.*2-Step Verification.*535"):
+        mail._login(SENDER, "abcdefghijklmnop")
+    assert tries == ["PLAIN"]  # one try, so Gmail's answer is the one you see
+    FakeSMTP.code, tries[:] = 534, []
+    with pytest.raises(RuntimeError, match="not the account's normal password"):
+        mail._login(SENDER, "my normal password")

@@ -77,8 +77,9 @@ async def contacts(session, member: dict) -> dict[str, str]:
     return out
 
 
-def message(target: str, member: dict) -> str:
-    """The text to send, written for the recipient. Indicators are defanged; [your name] is for you to fill in."""
+def message(target: str, member: dict, name: str = "") -> str:
+    """The text to send, written for the recipient, signed with name (the one from `facade mail setup`).
+    Indicators are defanged. Without a name it ends with [your name], for you to fill in."""
     dom, ev = defang(member["registrable"]), member["evidence"][0]
     lines = [e["why"] for e in (member["triage_evidence"] or member["evidence"][:1])]
     d = member["details"] or {}
@@ -92,14 +93,15 @@ def message(target: str, member: dict) -> str:
         subject = f"A domain imitating {ev['imitates']}: {dom}"
         body = (f"Hello,\n\nWe found a domain that appears to impersonate {ev['imitates']}. You may want to warn readers or "
                 f"report it yourselves.\n\n{chr(10).join(facts)}\n\nWhy we believe it imitates you:\n{evidence}\n\n"
-                "Indicators are defanged ([.] instead of .).\n\nRegards,\n[your name]")
+                f"Indicators are defanged ([.] instead of .).\n\nRegards,\n{name or '[your name]'}")
     else:
         role = "registrar" if target == "registrar" else "hosting provider"
         subject = f"Abuse report: {dom} " + (f"impersonates {ev['imitates']}" if ev["real"] else "is a fake news outlet")
         what = (f"impersonate the news or government site {ev['real']}" if ev["real"]
                 else "be a fake news outlet, set up")
         body = (f"Hello,\n\nAs the {role} for the domain below, please investigate it: it appears to {what} to mislead readers.\n\n{chr(10).join(facts)}\n\nEvidence:\n{evidence}\n\n"
-                "Indicators are defanged ([.] instead of .). Please let us know what action you take.\n\nRegards,\n[your name]")
+                "Indicators are defanged ([.] instead of .). Please let us know what action you take.\n\n"
+                f"Regards,\n{name or '[your name]'}")
     return f"Subject: {subject}\n\n{body}"
 
 

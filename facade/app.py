@@ -208,7 +208,8 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
     app = web.Application(middlewares=[local_only])
 
     async def index(_):
-        return web.FileResponse(WEB / "index.html")
+        # no-cache: the browser checks for a newer page each time (a 304 when unchanged), so an update shows at once
+        return web.FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})
 
     async def status(_):
         return web.json_response(d.status())
@@ -361,7 +362,7 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
                 await disclose.prepare(session, d.db, m)
                 s = disclose.status(d.db, m["registrable"])
                 out.append({"domain": m["registrable"], **s,
-                            "messages": {c["target"]: disclose.message(c["target"], m)
+                            "messages": {c["target"]: disclose.message(c["target"], m, store.get_setting(d.db, "mail_name"))
                                          for c in s["contacts"] if c["target"] != "safebrowsing"}})
         return web.json_response(out)
 
