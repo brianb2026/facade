@@ -252,3 +252,19 @@ def test_send_all_endpoints(tmp_path, monkeypatch):
         [d] = await (await c.get("/api/disclosure?target=lemonde.ltd")).json()
         assert d["messages"] and all(m.endswith("Regards,\nDarwin") for m in d["messages"].values())
     run(tmp_path, monkeypatch, check)
+
+
+def test_open_folder_exports_first_and_says_where(tmp_path, monkeypatch):
+    import subprocess
+    opened = []
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: opened.append(args) or subprocess.CompletedProcess(args, 0, "", ""))
+
+    async def check(c):
+        r = await c.post("/api/report/open", json={"target": "lemonde.ltd"})  # never exported: it exports, then opens
+        out = await r.json()
+        assert r.status == 200 and out["folder"].endswith("reports/lemonde.ltd")
+        assert opened == [["open", out["folder"]]] and (tmp_path / "reports" / "lemonde.ltd" / "report.md").exists()
+        for bad in ("nope.example", "../..", ""):
+            assert (await c.post("/api/report/open", json={"target": bad})).status == 404
+        assert len(opened) == 1
+    run(tmp_path, monkeypatch, check)

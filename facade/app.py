@@ -345,12 +345,20 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
         return web.json_response(out)
 
     async def open_folder(req):
-        folder = (REPORTS / str((await req.json()).get("target", ""))).resolve()
-        if REPORTS.resolve() not in folder.parents or not folder.is_dir():
-            raise web.HTTPNotFound(text="export the files first")
+        target = str((await req.json()).get("target", ""))
+        folder = (REPORTS / target).resolve()
+        if REPORTS.resolve() not in folder.parents:
+            raise web.HTTPNotFound(text="no such campaign or candidate")
+        if not folder.is_dir():  # not exported yet: export now rather than send you back for it
+            try:
+                folder = Path(exports.export_all(d.db, target, REPORTS)["folder"])
+            except KeyError:
+                raise web.HTTPNotFound(text="no such campaign or candidate")
         import subprocess
-        subprocess.run(["open", str(folder)], check=False)  # macOS Finder
-        return web.json_response({"ok": True})
+        r = subprocess.run(["open", str(folder)], capture_output=True, text=True)  # macOS Finder
+        if r.returncode:
+            raise web.HTTPInternalServerError(text=f"Finder couldn't open {folder}: {r.stderr.strip()}"[:300])
+        return web.json_response({"ok": True, "folder": str(folder)})
 
     async def disclosure(req):
         g = report.gather(d.db, req.query.get("target", ""))

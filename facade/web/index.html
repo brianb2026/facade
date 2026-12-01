@@ -790,10 +790,16 @@ async function openReport(target) {
   repMsg(r.saved ? `saved ${r.updated} UTC` : "a fresh draft: edit it, then Save. Review every judgment before sharing.");
   loadDisclosure();
 }
-$("#rep-save").onclick = async () => {
-  if (!rep.target) return;
+// every report button says what happened: nothing open yet, done, or why it failed
+const needReport = () => rep.target ||
+  (repMsg("No report open yet: click a domain under Confirmed, or “Write report” on a campaign or candidate.", "err"), false);
+const saveReport = async () => {
   await api("/api/report", { target: rep.target, markdown: $("#rep-text").value });
-  rep.saved = $("#rep-text").value; repMsg("saved");
+  rep.saved = $("#rep-text").value;
+};
+$("#rep-save").onclick = async () => {
+  if (!needReport()) return;
+  try { await saveReport(); repMsg("saved"); } catch (e) { repMsg(`not saved: ${e.message}`, "err"); }
 };
 let draftArmed = false;
 $("#rep-draft").onclick = async () => {
@@ -808,12 +814,21 @@ $("#rep-draft").onclick = async () => {
   repMsg("fresh draft from the current evidence (not saved yet)");
 };
 $("#rep-export").onclick = async () => {
-  if (!rep.target) return;
-  if ($("#rep-text").value !== rep.saved) await $("#rep-save").onclick();
-  const out = await api("/api/report/export", { target: rep.target });
-  repMsg(`wrote ${out.files.join(", ")} to ${out.folder}`);
+  if (!needReport()) return;
+  try {
+    if ($("#rep-text").value !== rep.saved) await saveReport();  // the files carry your edits
+    const out = await api("/api/report/export", { target: rep.target });
+    repMsg(`wrote ${out.files.join(", ")} to ${out.folder}`);
+  } catch (e) { repMsg(`export failed: ${e.message}`, "err"); }
 };
-$("#rep-open").onclick = () => rep.target && api("/api/report/open", { target: rep.target }).catch(e => repMsg(e.message, "err"));
+$("#rep-open").onclick = async () => {
+  if (!needReport()) return;
+  try {
+    if ($("#rep-text").value !== rep.saved) await saveReport();
+    const out = await api("/api/report/open", { target: rep.target });
+    repMsg(`opened ${out.folder} in Finder`);
+  } catch (e) { repMsg(`couldn't open the folder: ${e.message}`, "err"); }
+};
 
 // the drafted email, signed with your name, as a mailto: link your mail app opens ready to send
 // the server signs with the name from `facade mail setup`; without one, the name typed under Confirmed fills it in

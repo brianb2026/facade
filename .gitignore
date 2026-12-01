@@ -9,3 +9,4 @@ dist/
 reports/
 screens/
 labeler-key.pem
+.DS_Store
