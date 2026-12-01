@@ -29,7 +29,7 @@ From it you can:
 - press **?** on any pane for a plain-language note on what it shows;
 - run the backtests, screen names by hand and read the log.
 
-Triage stops once every candidate is checked and starts again when new ones arrive (while the collector runs). `waiting-for-proxy` never finishes on its own: give it a proxy (below) and those candidates are checked on the next run. The app only answers on this machine (127.0.0.1) and refuses requests from other websites.
+Triage stops once every candidate is checked and starts again when new ones arrive (while the collector runs). `waiting-for-proxy` never finishes on its own: give it a proxy (below) and those candidates are checked on the next run. The app only answers on this machine (127.0.0.1) and refuses requests from other websites: every `/api/` call, reads included, needs a header only the dashboard's own page sends.
 
 ### Command line
 
@@ -49,11 +49,12 @@ uv run python -m facade precision                                 # stage counts
 uv run python -m facade sweep report.txt                          # which indicators from a report FACADE has seen
 uv run python -m facade seed report.txt --source "DFRLab, 2026-11-20"   # add as seeds, triage, pivot, link
 uv run python -m facade demo                                      # the dashboard on a made-up campaign
+uv run python -m facade labeler check                             # is the Bluesky labeler live? (setup below)
 ```
 
 ### Proxy: Cloudflare WARP
 
-Suspect pages are fetched only through a proxy, so the people running a fake site never see your own address. FACADE uses, in order: the proxy entered in the dashboard, `HTTPS_PROXY`, or [Cloudflare WARP](https://one.one.one.one/) in proxy mode, which it finds by itself on `127.0.0.1:40000`. WARP was chosen over Tor because sites behind Cloudflare let it through and it is one fast hop; Tor exits are often blocked and slow.
+Suspect pages are fetched only through a proxy, so the people running a fake site never see your own address. FACADE uses, in order: the proxy entered in the dashboard, `HTTPS_PROXY`, or [Cloudflare WARP](https://one.one.one.one/) in proxy mode, which it finds by itself on `127.0.0.1:40000`. WARP was chosen over Tor because sites behind Cloudflare let it through and it is one fast hop; Tor exits are often blocked and slow. A fake site controls its own DNS and redirects, so every suspect request and redirect must go to a public address: names that resolve to this machine, the local network or cloud metadata addresses are refused, and the screenshot browser sends even localhost through the proxy.
 
 One-time WARP setup (the installer asks for your Mac password; `registration new` asks you to accept Cloudflare's terms):
 
@@ -167,11 +168,40 @@ Tactics are listed only when their evidence is present, with IDs checked against
 
 **Export files** writes to `reports/<campaign or domain>/` (git ignores it, so live indicators stay private until disclosed): `report.md`, `stix.json` (STIX 2.1, validated in the tests with the official `stix2` library, stable IDs), `misp.json` (a MISP event), `indicators.csv` (defanged) and `blocklist.rpz` (a DNS response-policy zone). Every live domain, address and URL is defanged everywhere in the report and CSV; CDN and parking addresses are left out of the indicators so a blocklist can't hit innocent sites.
 
-The **Disclosure** pane finds, for each domain: the registrar's abuse contact (RDAP), the hosting provider's (RDAP for the address), the impersonated outlet's security contact (CISA's list for .gov, `security.txt` for news outlets), and a Google Safe Browsing report link. FACADE drafts each message (defanged, with the evidence, signed with the name you give under Confirmed) as soon as you confirm the domain, and **never sends anything itself**: **Send** opens the finished email in your mail app and marks it sent (or copy it and press Mark sent). While the app runs, every reported domain is checked hourly without visiting it: a registry hold or no longer resolving counts as down, and the hours from the first report to takedown are recorded and announced in the Live feed.
+The **Disclosure** pane finds, for each domain: the registrar's abuse contact (RDAP), the hosting provider's (RDAP for the address), the impersonated outlet's security contact (CISA's list for .gov, `security.txt` for news outlets), and a Google Safe Browsing report link. FACADE drafts each message (defanged, with the evidence, signed with the name you give under Confirmed) as soon as you confirm the domain, and sends nothing on its own: **Send** opens the finished email in your mail app and marks it sent (or copy it and press Mark sent).
+
+**Send all** (under Confirmed) sends every prepared, unsent email at once through your Gmail, from the name you choose, and signs each one with it. It first shows the full list of recipients and sends only after you confirm. Each email is marked sent; any Gmail refuses stay unsent, with the reason shown. Set it up once:
+
+```bash
+uv run python -m facade mail setup --from you@gmail.com --name Darwin
+```
+
+Gmail needs an app password for this: turn on 2-Step Verification, then make one at https://myaccount.google.com/apppasswords. You type it into the terminal. FACADE checks it with Gmail, then keeps it in your macOS Keychain, never in a file or the database. Only contacts that are plain email addresses of confirmed domains are ever sent to. While the app runs, every reported domain is checked hourly without visiting it: a registry hold or no longer resolving counts as down, and the hours from the first report to takedown are recorded and announced in the Live feed.
 
 Reports list preserved copies (Wayback Machine links and screenshots) under Evidence.
 
 The design's goal for this phase (one report published, abuse reports sent, takedowns timed) needs a real, confirmed campaign; the tools are ready for it.
+
+### Bluesky labeler: warnings where people read
+
+FACADE can run a [Bluesky labeler](https://docs.bsky.app/docs/advanced-guides/moderation): anyone who subscribes to it in the Bluesky app sees a **"Links to a fake news site"** warning on posts that link to a domain you confirmed. Only confirmed domains are labeled, so a person checked each one. Changing a verdict away from confirmed withdraws its labels within seconds (a negation label). Posts are labeled, not the accounts that shared them: sharing a fake doesn't mean the poster knew.
+
+```bash
+# once: use a separate Bluesky account for the labeler, and a public https address that reaches port 8090
+uv run python -m facade labeler setup --handle facade-labels.bsky.social --endpoint https://labels.example.com  # handle or email
+uv run python -m facade labeler check        # each step Bluesky needs, checked from outside; all "ok" means live
+uv run python -m facade labeler serve        # only without the app: the app serves the labeler on 8090 by itself
+```
+
+Labels cover older posts too. On confirm, and each time the app starts, FACADE searches Bluesky (`app.bsky.feed.searchPosts`, no login) for the newest 500 posts linking to each confirmed domain. Those go into the same posts table as the live feed, so spread reports gain them as well. The **Confirmed** tab shows the labeler's state and, for each domain, its Bluesky posts and how many carry the label.
+
+`setup` makes a signing key and keeps it in your macOS login Keychain: encrypted, unlocked only by your Mac login, and never a file that could be copied, backed up or committed. (Off a Mac, such as on a Linux server, it's `labeler-key.pem` next to the database, readable only by you and ignored by git. A key file from before is moved into the Keychain and deleted.) It publishes the label's definition on the account, and adds the key and endpoint to the account's identity (DID document). You type the password and the emailed confirmation code into the terminal; nothing is stored. Once set up, the app (or `serve`) signs a label for each new matching post every 10 seconds and answers Bluesky's two read-only label endpoints, `queryLabels` and `subscribeLabels`, on 127.0.0.1. None of the dashboard is reachable through it.
+
+Bluesky must reach `serve` at the same https address every time, because it's written into the account's identity; changing it means running `setup` again. Use a [Cloudflare named tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) on a domain you own, or a small server. A quick tunnel's random address changes on every restart. Expose only port 8090, never the dashboard's 8080. The public side only reads labels, refuses bad cursors and allows 50 open streams.
+
+**If the key may have leaked**, run `setup --new-key`. The new key is saved only once Bluesky has accepted it, so a failed run leaves the working key in place, and Bluesky stops accepting the old one. `setup` needs the account's main password, because Bluesky doesn't let app passwords change an identity.
+
+Label encoding and signatures are checked against the atproto Python SDK (DAG-CBOR, low-S secp256k1).
 
 ## How the name screen scores
 

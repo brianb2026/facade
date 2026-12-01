@@ -68,6 +68,10 @@ CREATE TABLE IF NOT EXISTS evidence (        -- preserved evidence: a Wayback Ma
 );
 CREATE TABLE IF NOT EXISTS campaign_edges (a TEXT NOT NULL, b TEXT NOT NULL, weight REAL NOT NULL,
                                            shared TEXT NOT NULL, PRIMARY KEY (a, b));
+CREATE TABLE IF NOT EXISTS labels (          -- signed Bluesky labels, in the order the labeler published them
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, src TEXT NOT NULL, uri TEXT NOT NULL, val TEXT NOT NULL,
+    neg INTEGER NOT NULL DEFAULT 0, cts TEXT NOT NULL, sig BLOB NOT NULL
+);
 """
 RETRY = ("no-dns", "waiting-for-proxy", "fetch-failed")  # stages worth checking again later
 RETRY_AFTER = "-6 hours"
@@ -167,8 +171,12 @@ def confirmed(db: sqlite3.Connection) -> list[dict]:
     sent = {r[0]: (r[1], r[2]) for r in db.execute(
         "SELECT registrable, count(*), sum(status = 'sent') FROM disclosures GROUP BY registrable")}
     down = dict(db.execute("SELECT registrable, down_at FROM takedowns WHERE up = 0"))
+    posts = dict(db.execute("SELECT registrable, count(*) FROM posts WHERE platform = 'bluesky' GROUP BY 1"))
+    labeled = dict(db.execute("SELECT p.registrable, count(*) FROM posts p JOIN labels l ON l.uri = p.post_id WHERE l.neg = 0 "
+                              "AND l.seq IN (SELECT max(seq) FROM labels GROUP BY src, uri, val) GROUP BY 1"))
     rows = [{**r, "confirmed_at": at[d], "contacts": sent.get(d, (0, 0))[0], "sent": sent.get(d, (0, 0))[1],
-             "down_at": down.get(d)} for d in at for r in candidates(db, registrable=d, limit=1)]
+             "down_at": down.get(d), "posts": posts.get(d, 0), "labeled": labeled.get(d, 0)}
+            for d in at for r in candidates(db, registrable=d, limit=1)]
     return sorted(rows, key=lambda r: r["confirmed_at"], reverse=True)
 
 

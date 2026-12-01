@@ -92,6 +92,7 @@ def test_brand_registrar_and_old_different_site():
 
 
 def test_triage_end_to_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(pages, "BLOCK_PRIVATE", False)  # the "suspect" sites are local test servers
     dns_answers = {("lemonde.ltd", "A"): (1, "203.0.113.5"), ("lemonde.ltd", "NS"): (2, "ns1.bad.example."),
                    ("lemonde.fr", "NS"): (2, "ns1.lemonde.fr."),
                    ("5.113.0.203.origin.asn.cymru.com", "TXT"): (16, '"64500 | 203.0.113.0/24 | ZZ | x | x"'),

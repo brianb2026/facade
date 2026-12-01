@@ -73,6 +73,20 @@ def main(argv=None) -> int:
     sd.add_argument("--source", default="public reporting", help="where the list comes from, e.g. 'DFRLab, 2026-11-20'")
     sd.add_argument("--no-pivot", action="store_true", help="only add and triage the seeds")
     sd.add_argument("--db", default="facade.db")
+    lr = sub.add_parser("labeler", help="Bluesky labeler for posts linking to confirmed fakes: setup (once), check, serve")
+    lr.add_argument("action", choices=["setup", "check", "serve"])
+    lr.add_argument("--handle", help="setup: the labeler's Bluesky account: its handle or its email")
+    lr.add_argument("--new-key", action="store_true", help="setup: replace the signing key (if the old one may have leaked)")
+    lr.add_argument("--endpoint", help="setup: the public https:// address that reaches `serve`")
+    lr.add_argument("--pds", default="https://bsky.social", help="setup: the account's server")
+    lr.add_argument("--host", default="127.0.0.1", help="serve: address to listen on (put a tunnel or proxy in front)")
+    lr.add_argument("--port", type=int, default=8090)
+    lr.add_argument("--db", default="facade.db")
+    ml = sub.add_parser("mail", help="send report emails from your Gmail: setup once, then Send all under Confirmed")
+    ml.add_argument("action", choices=["setup"])
+    ml.add_argument("--from", dest="sender", required=True, help="the Gmail address to send from")
+    ml.add_argument("--name", required=True, help="the name the emails come from and are signed with, e.g. Darwin")
+    ml.add_argument("--db", default="facade.db")
     a = p.parse_args(argv)
 
     if a.cmd == "screen":
@@ -188,6 +202,42 @@ def main(argv=None) -> int:
         db = store.connect(a.db)
         text = a.file.read_text() if a.file else sys.stdin.read()
         print(json.dumps(asyncio.run(seeds.run(db, Screen(), Triage(db), text, a.source, not a.no_pivot)), indent=1))
+    elif a.cmd == "labeler":
+        from aiohttp import web
+
+        from . import labeler
+        key = labeler.key_path(a.db)
+        if a.action == "setup":
+            if not (a.handle and a.endpoint):
+                print("setup needs --handle and --endpoint")
+                return 1
+            did = asyncio.run(labeler.setup(store.connect(a.db), key, a.handle, a.endpoint, a.pds, a.new_key))
+            print(f"{a.handle} ({did}) is now a labeler. Run `facade labeler serve` where {a.endpoint} reaches it.")
+        elif a.action == "check":
+            results = asyncio.run(labeler.check(store.connect(a.db), key))
+            for ok, what in results:
+                print(("ok    " if ok else "FAIL  ") + what)
+            return 0 if all(ok for ok, _ in results) else 1
+        else:
+            logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+            try:
+                app = labeler.make_app(a.db, key)
+            except RuntimeError as e:
+                print(e)
+                return 1
+            web.run_app(app, host=a.host, port=a.port, access_log=None)
+    elif a.cmd == "mail":
+        import getpass
+
+        from . import mail
+        print("Needs a Gmail app password (2-Step Verification on, then https://myaccount.google.com/apppasswords).")
+        password = getpass.getpass(f"App password for {a.sender} (kept in your Keychain, not shown): ")
+        try:
+            mail.setup(store.connect(a.db), a.sender, a.name, password)
+        except Exception as e:
+            print(f"Not saved: {type(e).__name__}: {e}"[:300])
+            return 1
+        print(f"Ready: Send all under Confirmed sends as {a.name} <{a.sender}>.")
     elif a.cmd == "precision":
         print(json.dumps(store.precision(store.connect(a.db)), indent=1))
     else:

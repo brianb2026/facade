@@ -11,8 +11,8 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import (activity, backtest, campaigns, disclose, evidence, exports, hunt, pages, report, seeds, spread, store,
-               telegram)
+from . import (activity, backtest, campaigns, disclose, evidence, exports, hunt, labeler, mail, pages, report, seeds,
+               spread, store, telegram)
 from .collector import Collector
 from .names import Screen
 from .triage import Triage
@@ -23,6 +23,7 @@ SCREENS = Path.cwd() / "screens"   # screenshots of suspect pages (git ignores i
 CHECK_EVERY = 3600                 # seconds between takedown checks of reported domains
 AUTO_EVERY = 30                    # seconds between looks for new candidates while the collector runs
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+LABELER_PORT = 8090                # where the Bluesky labeler listens once set up; a tunnel makes it public
 
 
 class LogBuffer(logging.Handler):
@@ -37,17 +38,20 @@ class LogBuffer(logging.Handler):
 
 @web.middleware
 async def local_only(request, handler):
-    # The dashboard controls this machine's collector: refuse other host names (DNS rebinding) and
-    # cross-site form posts (a browser can't add the custom header without a CORS preflight we never allow).
+    # The dashboard controls this machine's collector: refuse other host names (DNS rebinding) and requests from
+    # other websites (a browser can't add the custom header without a CORS preflight we never allow). GETs too:
+    # some start lookups or heavy work. Screenshots are the exception, since <img> can't send headers.
     if request.host.rsplit(":", 1)[0] not in LOCAL_HOSTS:
         raise web.HTTPForbidden(text="FACADE's dashboard only answers on localhost")
-    if request.method == "POST" and request.headers.get("X-Facade") != "1":
+    if request.path.startswith("/api/") and request.path != "/api/screenshot" \
+            and request.headers.get("X-Facade") != "1":
         raise web.HTTPForbidden(text="missing X-Facade header")
     return await handler(request)
 
 
 class Dashboard:
     def __init__(self, db_path, log: LogBuffer):
+        self.db_path = db_path
         self.db = store.connect(db_path)
         self.screen = Screen()
         self.collector = Collector(self.db, self.screen)
@@ -59,6 +63,7 @@ class Dashboard:
         self.errors: dict[str, str] = {}
         self.last = (time.monotonic(), dict(self.collector.stats))
         self.rates = dict.fromkeys(self.collector.stats, 0)
+        self.labeler: web.AppRunner | None = None
 
     def running(self, name: str) -> bool:
         return name in self.tasks and not self.tasks[name].done()
@@ -74,8 +79,19 @@ class Dashboard:
         task.add_done_callback(finished)
         return task
 
+    async def backfill(self, domain: str) -> None:
+        """Older Bluesky posts linking to a confirmed domain, so its spread and labels cover more than this run."""
+        try:
+            async with Triage.session() as session:
+                n = await spread.backfill(session, self.db, domain)
+            if n:
+                activity.add("share", f"Bluesky search: {n} older posts linking to {domain}")
+        except Exception as e:  # the report doesn't depend on it
+            activity.add("error", f"Bluesky search for {domain}: {type(e).__name__}: {e}"[:200])
+
     async def prepare_report(self, domain: str) -> None:
-        """On confirm: the report files, and every contact with its drafted message, ready under Confirmed."""
+        """On confirm: older posts, the report files, and every contact with its drafted message, ready under Confirmed."""
+        await self.backfill(domain)
         out = exports.export_all(self.db, domain, REPORTS)
         async with Triage.session() as session:
             for m in report.gather(self.db, domain)["members"]:
@@ -125,6 +141,24 @@ class Dashboard:
                 last_count, last_start = count, time.monotonic()
                 self.start("triage")
 
+    async def start_labeler(self) -> None:
+        """Serves the Bluesky labeler alongside the dashboard, once `facade labeler setup` has run."""
+        if not store.get_setting(self.db, "labeler_did"):
+            return
+        runner = None
+        try:  # the dashboard runs either way
+            runner = web.AppRunner(labeler.make_app(self.db_path, labeler.key_path(self.db_path)), access_log=None)
+            await runner.setup()
+            await web.TCPSite(runner, "127.0.0.1", LABELER_PORT).start()
+        except Exception as e:
+            if runner:
+                await runner.cleanup()
+            self.errors["labeler"] = (f"port {LABELER_PORT} is in use (is `facade labeler serve` already running?)"
+                                      if isinstance(e, OSError) else f"{type(e).__name__}: {e}")
+            return
+        self.labeler = runner
+        activity.add("share", f"Bluesky labeler: serving labels on 127.0.0.1:{LABELER_PORT}")
+
     def set_proxy(self, url: str) -> None:
         store.set_setting(self.db, "proxy", url)
         self.triage.saved_proxy = url
@@ -154,6 +188,8 @@ class Dashboard:
             "telegram": {"running": self.running("telegram"), "error": self.errors.get("telegram"),
                          "state": self.telegram.state if self.running("telegram") else "stopped",
                          "stats": self.telegram.stats, "channels": self.telegram.channels()},
+            "labeler": {**labeler.status(self.db), "serving": self.labeler is not None, "error": self.errors.get("labeler")},
+            "mail": mail.account(self.db),
             "running_all": all(self.running(n) for n in self.WATCHERS),
             "precision": store.precision(self.db),
             "activity": activity.recent(150),
@@ -172,7 +208,8 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
     app = web.Application(middlewares=[local_only])
 
     async def index(_):
-        return web.FileResponse(WEB / "index.html")
+        # no-cache: the browser checks for a newer page each time (a 304 when unchanged), so an update shows at once
+        return web.FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})
 
     async def status(_):
         return web.json_response(d.status())
@@ -308,12 +345,20 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
         return web.json_response(out)
 
     async def open_folder(req):
-        folder = (REPORTS / str((await req.json()).get("target", ""))).resolve()
-        if REPORTS.resolve() not in folder.parents or not folder.is_dir():
-            raise web.HTTPNotFound(text="export the files first")
+        target = str((await req.json()).get("target", ""))
+        folder = (REPORTS / target).resolve()
+        if REPORTS.resolve() not in folder.parents:
+            raise web.HTTPNotFound(text="no such campaign or candidate")
+        if not folder.is_dir():  # not exported yet: export now rather than send you back for it
+            try:
+                folder = Path(exports.export_all(d.db, target, REPORTS)["folder"])
+            except KeyError:
+                raise web.HTTPNotFound(text="no such campaign or candidate")
         import subprocess
-        subprocess.run(["open", str(folder)], check=False)  # macOS Finder
-        return web.json_response({"ok": True})
+        r = subprocess.run(["open", str(folder)], capture_output=True, text=True)  # macOS Finder
+        if r.returncode:
+            raise web.HTTPInternalServerError(text=f"Finder couldn't open {folder}: {r.stderr.strip()}"[:300])
+        return web.json_response({"ok": True, "folder": str(folder)})
 
     async def disclosure(req):
         g = report.gather(d.db, req.query.get("target", ""))
@@ -325,7 +370,7 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
                 await disclose.prepare(session, d.db, m)
                 s = disclose.status(d.db, m["registrable"])
                 out.append({"domain": m["registrable"], **s,
-                            "messages": {c["target"]: disclose.message(c["target"], m)
+                            "messages": {c["target"]: disclose.message(c["target"], m, store.get_setting(d.db, "mail_name"))
                                          for c in s["contacts"] if c["target"] != "safebrowsing"}})
         return web.json_response(out)
 
@@ -365,10 +410,13 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
         d.background("takedown-watch", watch_takedowns())
         d.background("auto-triage", d.auto_triage())
         d.background("confirmed catch-up", catch_up())
+        await d.start_labeler()
 
-    async def catch_up():  # domains confirmed before reports were prepared on confirm
+    async def catch_up():  # domains confirmed before reports were prepared on confirm; newer posts for the rest
         for r in store.confirmed(d.db):
-            if not r["contacts"]:
+            if r["contacts"]:
+                await d.backfill(r["registrable"])
+            else:
                 try:
                     await d.prepare_report(r["registrable"])
                 except Exception as e:
@@ -377,6 +425,8 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
     async def cleanup(_):
         for name in list(d.tasks):
             d.stop(name)
+        if d.labeler:
+            await d.labeler.cleanup()
 
     def candidate(domain: str) -> dict:
         rows = store.candidates(d.db, registrable=str(domain).lower(), limit=1)
@@ -428,8 +478,11 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
         d.triage.refresh_proxy()
         SCREENS.mkdir(exist_ok=True)
         out = SCREENS / f"{c['registrable']}.png"
+        url = (c["details"] or {}).get("final_url") or ""
+        if not url.startswith(("https://", "http://")):  # the address a suspect site redirected to: web pages only
+            url = f"https://{c['registrable']}/"
         try:
-            await evidence.screenshot((c["details"] or {}).get("final_url") or f"https://{c['registrable']}/", out, d.triage.proxy)
+            await evidence.screenshot(url, out, d.triage.proxy)
         except RuntimeError as e:
             raise web.HTTPConflict(text=str(e))
         store.add_evidence(d.db, c["registrable"], "screenshot", out.name)
@@ -449,6 +502,21 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
         if req.method == "POST":
             d.telegram.set_channels(str((await req.json()).get("channels", ""))[:5000])
         return web.json_response({"channels": d.telegram.channels()})
+
+    async def mail_outbox(_):
+        return web.json_response({"account": mail.account(d.db), "items": mail.outbox(d.db)})
+
+    async def mail_send(req):
+        items = (await req.json()).get("items") or []
+        chosen = [(str(i.get("domain", "")), str(i.get("target", ""))) for i in items if isinstance(i, dict)]
+        try:
+            out = await mail.send_all(d.db, chosen)
+        except Exception as e:  # not set up, or Gmail refused the login
+            raise web.HTTPConflict(text=f"{type(e).__name__}: {e}"[:300])
+        name = mail.account(d.db)["name"]
+        activity.add("triage", f"Send all: {len(out['sent'])} emails sent as {name}"
+                     + (f", {len(out['failed'])} failed" if out["failed"] else ""))
+        return web.json_response(out)
 
     async def confirmed(_):
         return web.json_response(store.confirmed(d.db))
@@ -489,6 +557,8 @@ def make_app(db_path, log: LogBuffer | None = None) -> web.Application:
     app.router.add_get("/api/campaigns", campaign_list)
     app.router.add_get("/api/campaign", campaign)
     app.router.add_post("/api/cluster", cluster)
+    app.router.add_get("/api/mail/outbox", mail_outbox)
+    app.router.add_post("/api/mail/send", mail_send)  # before the generic /api/{name}/{action}
     app.router.add_post("/api/{name}/{action}", control)
     app.router.add_get("/api/candidates", candidates)
     app.router.add_post("/api/label", label)

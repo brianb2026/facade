@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import re
 import socket
 import urllib.request
@@ -12,6 +13,7 @@ from urllib.parse import urljoin
 import aiohttp
 import tldextract
 from aiohttp_socks import ProxyConnector
+from yarl import URL
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 SOCIAL_REFERER = "https://www.facebook.com/"
@@ -71,10 +73,53 @@ def pick_proxy(saved: str = "") -> tuple[str, str]:
     return "", ""
 
 
+BLOCK_PRIVATE = True  # tests turn this off to fetch from their own local servers
+
+
+class PrivateAddress(Exception):
+    pass
+
+
+async def public_only(url: URL) -> None:
+    """Refuses a suspect URL that points into this machine or its network. A fake site controls its own DNS and
+    redirects, so it could otherwise make FACADE request pages from localhost, the router or other local services."""
+    host = (url.host or "").lower().rstrip(".")
+    if not BLOCK_PRIVATE:
+        return
+    if "." not in host or host.endswith((".localhost", ".local", ".internal", ".home.arpa", ".lan")):
+        raise PrivateAddress(f"{host or 'no host'} is a local name")
+    try:
+        ips = [ipaddress.ip_address(host)]
+    except ValueError:
+        from . import enrich  # its DNS-over-HTTPS, as in triage, so the lookup doesn't go to your own resolver
+        async with aiohttp.ClientSession() as direct:
+            ips = [ipaddress.ip_address(a) for t in ("A", "AAAA") for a in await enrich.dns(direct, host, t)]
+    # shortcut: the proxy looks the name up again, so a site that changes its DNS between the two lookups
+    # (DNS rebinding) gets through; pin the checked address in the connector if that is ever seen.
+    bad = next((ip for ip in ips if not ip.is_global), None)
+    if bad:
+        raise PrivateAddress(f"{host} points to a private address ({bad})")
+
+
+async def _check_start(session, ctx, params) -> None:
+    await public_only(params.url)
+
+
+async def _check_redirect(session, ctx, params) -> None:
+    loc = params.response.headers.get("Location") or params.response.headers.get("URI")
+    if loc:
+        await public_only(params.url.join(URL(loc)))
+
+
 def suspect_session(proxy: str, timeout: int = 30) -> aiohttp.ClientSession:
-    """A session for suspect sites. With a proxy, every request and its DNS lookup (rdns) go through it."""
+    """A session for suspect sites. With a proxy, every request and its DNS lookup (rdns) go through it.
+    Every request and redirect must go to a public address."""
     connector = ProxyConnector.from_url(proxy, rdns=True) if proxy else None
-    return aiohttp.ClientSession(connector=connector, timeout=aiohttp.ClientTimeout(total=timeout))
+    guard = aiohttp.TraceConfig()
+    guard.on_request_start.append(_check_start)
+    guard.on_request_redirect.append(_check_redirect)
+    return aiohttp.ClientSession(connector=connector, timeout=aiohttp.ClientTimeout(total=timeout),
+                                 trace_configs=[guard])
 
 
 async def outside_address(session) -> str:

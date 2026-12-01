@@ -1,9 +1,13 @@
 import json
+
+import aiohttp
 import asyncio
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from facade import app as facade_app, disclose, pages, store
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from facade import app as facade_app, disclose, labeler, pages, spread, store
 from facade.collector import Collector
 
 CAND = {"registrable": "lemonde.ltd", "domain": "www.lemonde.ltd", "score": 30,
@@ -27,8 +31,12 @@ def run(tmp_path, monkeypatch, check):
         return {"registrar": "abuse@registrar.example", "safebrowsing": "https://safebrowsing.example/"}
     monkeypatch.setattr(disclose, "contacts", fake_contacts)
 
+    async def no_search(session, db, domain):  # Bluesky search is network
+        return 0
+    monkeypatch.setattr(spread, "backfill", no_search)
+
     async def go():
-        async with TestClient(TestServer(facade_app.make_app(db_path))) as client:
+        async with TestClient(TestServer(facade_app.make_app(db_path)), headers=POST) as client:  # as the page sends
             await check(client)
     asyncio.run(go())
 
@@ -37,6 +45,7 @@ def test_dashboard_api(tmp_path, monkeypatch):
     async def check(c):
         r = await c.get("/")
         assert r.status == 200 and "FACADE" in await r.text()
+        assert r.headers["Cache-Control"] == "no-cache"  # an updated page is never hidden behind a cached one
         [row] = await (await c.get("/api/candidates")).json()
         assert row["registrable"] == "lemonde.ltd" and row["stage"] is None
 
@@ -136,7 +145,12 @@ def test_related_and_waiting_for_proxy_retry(tmp_path):
 
 def test_dashboard_refuses_cross_site_and_other_hosts(tmp_path, monkeypatch):
     async def check(c):
-        assert (await c.post("/api/collector/start", json={})).status == 403             # no X-Facade header
+        no_header = {"X-Facade": ""}  # what another website's page can send
+        assert (await c.post("/api/collector/start", json={}, headers=no_header)).status == 403
+        assert (await c.get("/api/disclosure?target=lemonde.ltd", headers=no_header)).status == 403  # GETs too
+        assert (await c.get("/api/backtest", headers=no_header)).status == 403
+        assert (await c.get("/", headers=no_header)).status == 200  # the page itself loads
+        assert (await c.get("/api/screenshot?domain=lemonde.ltd", headers=no_header)).status == 404  # <img> allowed
         assert (await c.get("/api/status", headers={"Host": "evil.example"})).status == 403  # DNS rebinding
         assert not (await (await c.get("/api/status")).json())["collector"]["running"]
     run(tmp_path, monkeypatch, check)
@@ -165,7 +179,8 @@ def test_server_starts_in_a_thread_on_a_free_port(tmp_path):
         assert url.startswith("http://127.0.0.1:")
         with urllib.request.urlopen(url, timeout=5) as r:
             assert b"FACADE" in r.read()
-        with urllib.request.urlopen(url + "api/status", timeout=5) as r:  # touches the database from the server thread
+        status = urllib.request.Request(url + "api/status", headers=POST)
+        with urllib.request.urlopen(status, timeout=5) as r:  # touches the database from the server thread
             assert json.loads(r.read())["collector"]["running"] is False
     finally:
         asyncio.run_coroutine_threadsafe(runner.cleanup(), loop).result(timeout=10)
@@ -200,4 +215,56 @@ def test_run_switch_starts_triage_by_itself_and_new_endpoints(tmp_path, monkeypa
         assert (await c.post("/api/seeds", json={"text": "nothing here"}, headers=POST)).status == 400
         assert (await c.post("/api/evidence/wayback", json={"domain": "unknown.example"}, headers=POST)).status == 404
         assert (await c.get("/api/screenshot?domain=../etc/passwd")).status == 404
+    run(tmp_path, monkeypatch, check)
+
+
+def test_dashboard_serves_the_labeler_once_set_up(tmp_path, monkeypatch):
+    import socket
+    with socket.socket() as sock:  # a free port, so a real labeler on 8090 doesn't matter
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    monkeypatch.setattr(facade_app, "LABELER_PORT", port)
+    did = "did:plc:abcdefghijklmnopqrstuvwx"
+    monkeypatch.setattr(labeler, "KEYCHAIN", False)  # a key file in tmp_path, not your Keychain
+    labeler.save_key(did, labeler.key_path(tmp_path / "t.db"), ec.generate_private_key(ec.SECP256K1()))
+    store.set_setting(store.connect(tmp_path / "t.db"), "labeler_did", did)
+
+    async def check(c):
+        lab = (await (await c.get("/api/status")).json())["labeler"]
+        assert (lab["did"], lab["serving"], lab["labeled"], lab["error"]) == (did, True, 0, None)
+        async with aiohttp.ClientSession() as s, s.get(f"http://127.0.0.1:{port}/") as r:
+            assert did in await r.text()  # the public side answers on its own port
+    run(tmp_path, monkeypatch, check)
+
+
+def test_send_all_endpoints(tmp_path, monkeypatch):
+    async def check(c):
+        assert (await (await c.get("/api/status")).json())["mail"] == {"from": "", "name": "", "ready": False}
+        box = await (await c.get("/api/mail/outbox")).json()
+        assert box["account"]["ready"] is False and box["items"] == []
+        r = await c.post("/api/mail/send", json={"items": [{"domain": "lemonde.ltd", "target": "registrar"}]})
+        assert r.status == 409 and "mail setup" in await r.text()  # nothing goes out before setup
+        r = await c.post("/api/mail/send", json={"items": []}, headers={"X-Facade": ""})
+        assert r.status == 403  # and never from another website
+        [d] = await (await c.get("/api/disclosure?target=lemonde.ltd")).json()
+        assert all(m.endswith("Regards,\n[your name]") for m in d["messages"].values())  # no name yet
+        store.set_setting(store.connect(tmp_path / "t.db"), "mail_name", "Darwin")
+        [d] = await (await c.get("/api/disclosure?target=lemonde.ltd")).json()
+        assert d["messages"] and all(m.endswith("Regards,\nDarwin") for m in d["messages"].values())
+    run(tmp_path, monkeypatch, check)
+
+
+def test_open_folder_exports_first_and_says_where(tmp_path, monkeypatch):
+    import subprocess
+    opened = []
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: opened.append(args) or subprocess.CompletedProcess(args, 0, "", ""))
+
+    async def check(c):
+        r = await c.post("/api/report/open", json={"target": "lemonde.ltd"})  # never exported: it exports, then opens
+        out = await r.json()
+        assert r.status == 200 and out["folder"].endswith("reports/lemonde.ltd")
+        assert opened == [["open", out["folder"]]] and (tmp_path / "reports" / "lemonde.ltd" / "report.md").exists()
+        for bad in ("nope.example", "../..", ""):
+            assert (await c.post("/api/report/open", json={"target": bad})).status == 404
+        assert len(opened) == 1
     run(tmp_path, monkeypatch, check)

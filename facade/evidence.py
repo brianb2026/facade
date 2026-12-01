@@ -136,7 +136,10 @@ async def wayback(session, url: str) -> str:
         if resp.status >= 400:
             raise RuntimeError(f"Wayback Machine answered HTTP {resp.status}")
         loc = resp.headers.get("Content-Location")
-        return f"https://web.archive.org{loc}" if loc else str(resp.url)
+        saved = f"https://web.archive.org{loc}" if loc and loc.startswith("/") else str(resp.url)
+        if not saved.startswith("https://web.archive.org/"):  # it becomes a link in the dashboard and reports
+            raise RuntimeError(f"unexpected answer from the Wayback Machine: {saved[:100]}")
+        return saved
 
 
 def chrome() -> str:
@@ -163,6 +166,7 @@ async def screenshot(url: str, out: Path, proxy: str, timeout: int = 60) -> Path
         proc = await asyncio.create_subprocess_exec(
             exe, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--hide-scrollbars",
             f"--user-data-dir={profile}", f"--proxy-server={proxy}",
+            "--proxy-bypass-list=<-loopback>",  # Chrome skips the proxy for localhost unless told: the page can't reach this machine
             f"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE {host}",  # every DNS lookup goes through the proxy
             "--window-size=1280,1600", f"--screenshot={out}", url,
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)

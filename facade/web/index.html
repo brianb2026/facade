@@ -203,9 +203,12 @@ table.fit td:first-child { white-space: normal; overflow-wrap: anywhere; }  /* d
     <div class="pane" style="flex:1">
       <div class="pane-head"><h2>Confirmed fakes</h2><span class="dim mono" id="conf-count"></span>
         <span class="dim">On confirm, FACADE writes the report files and drafts an email to each contact. Click a domain to send them.</span>
-        <label class="dim">Your name for the emails <input type="text" id="conf-name" class="proxy-input" style="width:160px" placeholder="signs each email"></label></div>
+        <label class="dim">Your name for the emails <input type="text" id="conf-name" class="proxy-input" style="width:160px" placeholder="signs each email"></label>
+        <button class="tb primary" id="send-all" title="Sends every prepared, unsent email through your Gmail, after you confirm the list">Send all</button>
+        <span id="send-msg" class="dim"></span></div>
+      <div class="dim" id="lab-line" style="padding:4px 12px"></div>
       <div class="scroll">
-        <table><thead><tr><th>Domain</th><th>Imitates</th><th>Confirmed (UTC)</th><th>Stage</th><th>Score</th><th>Reports sent</th><th>Status</th></tr></thead><tbody id="conf-rows"></tbody></table>
+        <table><thead><tr><th>Domain</th><th>Imitates</th><th>Confirmed (UTC)</th><th>Stage</th><th>Score</th><th>Reports sent</th><th>Bluesky posts (labeled)</th><th>Status</th></tr></thead><tbody id="conf-rows"></tbody></table>
         <div class="empty" id="conf-empty">Nothing confirmed yet. Press c on a domain in Review, or pick "confirmed" in a candidate's details.</div>
       </div>
     </div>
@@ -371,7 +374,7 @@ function el(tag, props = {}, ...kids) {
 }
 
 async function api(path, body) {
-  const opts = body === undefined ? {} : { method: "POST", headers: { "X-Facade": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const opts = body === undefined ? { headers: { "X-Facade": "1" } } : { method: "POST", headers: { "X-Facade": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) };
   const r = await fetch(path, opts);
   if (!r.ok) throw new Error(await r.text());
   return r.json();
@@ -787,10 +790,16 @@ async function openReport(target) {
   repMsg(r.saved ? `saved ${r.updated} UTC` : "a fresh draft: edit it, then Save. Review every judgment before sharing.");
   loadDisclosure();
 }
-$("#rep-save").onclick = async () => {
-  if (!rep.target) return;
+// every report button says what happened: nothing open yet, done, or why it failed
+const needReport = () => rep.target ||
+  (repMsg("No report open yet: click a domain under Confirmed, or “Write report” on a campaign or candidate.", "err"), false);
+const saveReport = async () => {
   await api("/api/report", { target: rep.target, markdown: $("#rep-text").value });
-  rep.saved = $("#rep-text").value; repMsg("saved");
+  rep.saved = $("#rep-text").value;
+};
+$("#rep-save").onclick = async () => {
+  if (!needReport()) return;
+  try { await saveReport(); repMsg("saved"); } catch (e) { repMsg(`not saved: ${e.message}`, "err"); }
 };
 let draftArmed = false;
 $("#rep-draft").onclick = async () => {
@@ -805,14 +814,24 @@ $("#rep-draft").onclick = async () => {
   repMsg("fresh draft from the current evidence (not saved yet)");
 };
 $("#rep-export").onclick = async () => {
-  if (!rep.target) return;
-  if ($("#rep-text").value !== rep.saved) await $("#rep-save").onclick();
-  const out = await api("/api/report/export", { target: rep.target });
-  repMsg(`wrote ${out.files.join(", ")} to ${out.folder}`);
+  if (!needReport()) return;
+  try {
+    if ($("#rep-text").value !== rep.saved) await saveReport();  // the files carry your edits
+    const out = await api("/api/report/export", { target: rep.target });
+    repMsg(`wrote ${out.files.join(", ")} to ${out.folder}`);
+  } catch (e) { repMsg(`export failed: ${e.message}`, "err"); }
 };
-$("#rep-open").onclick = () => rep.target && api("/api/report/open", { target: rep.target }).catch(e => repMsg(e.message, "err"));
+$("#rep-open").onclick = async () => {
+  if (!needReport()) return;
+  try {
+    if ($("#rep-text").value !== rep.saved) await saveReport();
+    const out = await api("/api/report/open", { target: rep.target });
+    repMsg(`opened ${out.folder} in Finder`);
+  } catch (e) { repMsg(`couldn't open the folder: ${e.message}`, "err"); }
+};
 
 // the drafted email, signed with your name, as a mailto: link your mail app opens ready to send
+// the server signs with the name from `facade mail setup`; without one, the name typed under Confirmed fills it in
 const signed = msg => msg && msg.replace("[your name]", (store("reporter") || "").trim() || "[your name]");
 const mailto = (to, msg) => { const [subject, ...body] = msg.replace(/^Subject: /, "").split("\n\n");
   return `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body.join("\n\n"))}`; };
@@ -938,8 +957,35 @@ document.addEventListener("keydown", async ev => {
 // ---- confirmed fakes
 $("#conf-name").value = store("reporter") || "";
 $("#conf-name").onchange = () => { store("reporter", $("#conf-name").value); if (rep.target) loadDisclosure(); };
+$("#send-all").onclick = async () => {
+  const say = (text, cls) => { $("#send-msg").textContent = text; $("#send-msg").className = cls; };
+  try {
+    const { account: a, items } = await api("/api/mail/outbox");
+    if (!a.ready) return say("Set up sending first: run `facade mail setup --from you@gmail.com --name Darwin` (see the README).", "err");
+    if (!items.length) return say("Nothing to send: every prepared email has been sent.", "dim");
+    const list = items.map(i => `${i.to}  (${i.domain}, ${i.target})`).join("\n");
+    if (!confirm(`Send ${items.length} email${items.length > 1 ? "s" : ""} from ${a.name} <${a.from}>?\n\n${list}`)) return;
+    $("#send-all").disabled = true;
+    say(`sending ${items.length}…`, "dim");
+    const r = await api("/api/mail/send", { items: items.map(i => ({ domain: i.domain, target: i.target })) });
+    say(`Sent ${r.sent.length} as ${a.name}` + (r.failed.length ? `; ${r.failed.length} failed: ${r.failed.map(f => `${f.to} (${f.error})`).join("; ")}` : "."),
+      r.failed.length ? "err" : "ok");
+  } catch (e) { say(String(e.message || e), "err"); }
+  $("#send-all").disabled = false;
+  refreshConfirmed();
+};
+function labelerLine(l) {
+  if (!l) return "";
+  if (!l.did) return "Bluesky labeler: not set up. Run `facade labeler setup` (see the README) to put a warning on posts linking to these.";
+  if (l.error) return `Bluesky labeler: ${l.error}`;
+  return `Bluesky labeler: ${l.labeled} posts labeled · ${l.serving ? "serving here" : "served by `facade labeler serve`"} · public at ${l.endpoint}`;
+}
 async function refreshConfirmed() {
   const rows = await api("/api/confirmed");
+  $("#lab-line").textContent = labelerLine(status && status.labeler);
+  if (status?.mail?.name) Object.assign($("#conf-name"), { value: status.mail.name, disabled: true,
+    title: "Every email is signed with this. Change it with: facade mail setup --name" });
+  $("#lab-line").className = status && status.labeler && status.labeler.error ? "err" : "dim";
   $("#conf-n").textContent = rows.length ? `(${rows.length})` : "";
   $("#conf-count").textContent = `${rows.length} confirmed`;
   $("#conf-empty").hidden = rows.length > 0;
@@ -947,6 +993,7 @@ async function refreshConfirmed() {
     el("td", { class: "mono" }, r.registrable), el("td", {}, r.evidence[0].real || r.evidence[0].imitates),
     el("td", { class: "mono" }, r.confirmed_at), el("td", {}, r.stage ? el("span", { class: "stage " + r.stage }, r.stage) : ""),
     el("td", { class: "num" }, r.total ?? r.score), el("td", { class: "num" }, r.contacts ? `${r.sent} of ${r.contacts}` : ""),
+    el("td", { class: "num" }, `${r.posts} (${r.labeled})`),
     el("td", { class: r.down_at ? "ok" : "dim" }, r.down_at ? `taken down ${r.down_at}` : r.sent ? "reported, still up"
       : r.contacts ? "ready to send" : "preparing report…"))));
 }
